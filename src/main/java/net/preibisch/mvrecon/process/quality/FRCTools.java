@@ -34,22 +34,25 @@ import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.Point;
 import net.imglib2.RandomAccessibleInterval;
+import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.ConstantUtils;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
+import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
-import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval.Fusion;
-import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
-import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
 public class FRCTools
 {
+	/** the size of the blocks in which a fused quality image is computed (fuseRAIs) */
+	private static final int[] fusionBlockSize = new int[] { 32, 32, 32 };
+
 	public static FRCRealRandomAccessible< FloatType > computeFRC(
 			final ViewId viewId,
 			final BasicImgLoader imgLoader,
@@ -86,8 +89,13 @@ public class FRCTools
 		final long[] dim = new long[ bb.numDimensions() ];
 		bb.dimensions( dim );
 
-		final ArrayList< RandomAccessibleInterval< FloatType > > images = new ArrayList<>();
-		final ArrayList< RandomAccessibleInterval< FloatType > > weights = new ArrayList<>();
+		// nothing to fuse
+		if ( data.isEmpty() )
+			return Views.interval( ConstantUtils.constantRandomAccessible( new FloatType(), dim.length ), new FinalInterval( dim ) );
+
+		final ArrayList< BlockSupplier< FloatType > > images = new ArrayList<>();
+		final ArrayList< BlockSupplier< FloatType > > weights = new ArrayList<>();
+		final ArrayList< Interval > bounds = new ArrayList<>();
 
 		for ( final Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > d : data )
 		{
@@ -99,7 +107,9 @@ public class FRCTools
 				TransformVirtual.scaleTransform( model, 1.0 / downsampling );
 			}
 
-			images.add( TransformView.transformView( d.getA(), model, bb, 0, interpolation ) );
+			// 0 outside of the image as before; with an outside value an image that is computed when it is read (the
+			// quality images are) is only computed for the fused pixels inside of it
+			images.add( BlkViews.image( d.getA(), model, interpolation, Float.NEGATIVE_INFINITY, 0 ) );
 
 			final float[] blending = Util.getArrayFromValue( FusionTools.defaultBlendingRange, 3 );
 			final float[] border = Util.getArrayFromValue( FusionTools.defaultBlendingBorder, 3 );
@@ -108,10 +118,12 @@ public class FRCTools
 			
 			FusionTools.adjustBlending( getDimensions( d.getA() ), "", blending, border, model );
 
-			weights.add( TransformWeight.transformBlending( d.getA(), border, blending, model, bb ) );
+			weights.add( BlkViews.blending( d.getA(), border, blending, model ) );
+			bounds.add( BlkViews.bounds( d.getA(), border, model ) );
 		}
 
-		return new FusedRandomAccessibleInterval( new FinalInterval( dim ), Fusion.AVG, images, weights );
+		// the fused image of the bounding box (min is 0), computed in blocks when it is accessed
+		return Views.zeroMin( BlkViews.cached( BlkViews.weightedAverage( images, weights, bounds ), bb, fusionBlockSize ) );
 	}
 
 

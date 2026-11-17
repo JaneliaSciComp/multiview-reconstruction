@@ -413,6 +413,69 @@ public class FusionTools
 		return is2d;
 	}
 
+	/**
+	 * What the virtual fusion (fuseVirtual) does for a dataset of 2d images, for the code that was ported from it to
+	 * the block-based fusion: 2d images (all views have a size of 1 in z, see {@link #is2d(Collection)}) are fused in
+	 * the plane z = 0, whatever the bounding box and the registrations say in z (e.g. after rounding):
+	 * <ul>
+	 * <li>the translation in z of every registration is set to 0 if the registration is 2d apart from a scaling in z,
+	 * otherwise a warning is printed;</li>
+	 * <li>the virtual fusion then mapped the fused pixels (x, y, 0) into the images and ignored where they ended up in
+	 * z (its 2d classes). The block-based fusion does not ignore z: an image of size 1 in z has data in its plane and
+	 * for less than a pixel behind it, not in front of it, so every registration is replaced by the one that maps the
+	 * plane z = 0 of the image to the same x and y and to exactly z = 0;</li>
+	 * <li>the bounding box is reduced to z = 0.</li>
+	 * </ul>
+	 *
+	 * @param views - the views to fuse
+	 * @param viewDescriptions - their descriptions
+	 * @param registrations - their registrations, they are modified if the views are 2d
+	 * @param boundingBox - the bounding box to fuse
+	 * @return the bounding box to fuse: the given one, or for 2d views the given one in x and y at z = 0
+	 */
+	public static Interval adjustFor2d(
+			final Collection< ? extends ViewId > views,
+			final Map< ViewId, ? extends BasicViewDescription< ? > > viewDescriptions,
+			final Map< ViewId, ? extends AffineTransform3D > registrations,
+			final Interval boundingBox )
+	{
+		if ( !is2d( views.stream().map( v -> viewDescriptions.get( v ) ).collect( Collectors.toList() ) ) )
+			return boundingBox;
+
+		// set the translational part of the registrations to 0
+		for ( final AffineTransform3D transform : registrations.values() )
+		{
+			// check if we have just scaling in 3d
+			boolean justScale3d = true;
+			for ( int d1 = 0; d1 < 3; d1++ )
+				for ( int d2 = 0; d2 < 3; d2++ )
+					if ( ( d1 > 1 || d2 > 1 ) && d1 != d2 && transform.get( d1, d2 ) != 0 )
+						justScale3d = false;
+
+			if ( justScale3d )
+				transform.set( 0, 2, 3 );
+			else
+				IOFunctions.println( "WARNING: You are trying to fuse 2d images with 3d registrations." );
+
+			// where (x, y, 0) of the fused image is in the image, in x and y; nothing else in z
+			final AffineTransform3D toImage = transform.inverse().copy();
+			toImage.set(
+					toImage.get( 0, 0 ), toImage.get( 0, 1 ), 0, toImage.get( 0, 3 ),
+					toImage.get( 1, 0 ), toImage.get( 1, 1 ), 0, toImage.get( 1, 3 ),
+					0, 0, 1, 0 );
+			transform.set( toImage.inverse() );
+		}
+
+		// create a virtual 2-d bounding box
+		final long[] bbMin = new long[ 3 ];
+		final long[] bbMax = new long[ 3 ];
+		boundingBox.min( bbMin );
+		boundingBox.max( bbMax );
+		bbMin[ 2 ] = bbMax[ 2 ] = 0;
+
+		return new FinalInterval( bbMin, bbMax );
+	}
+
 	public static RandomAccessibleInterval< FloatType > fuseVirtual(
 			final BasicImgLoader imgloader,
 			final Map< ViewId, ? extends AffineTransform3D > registrations, // now contain the downsampling already

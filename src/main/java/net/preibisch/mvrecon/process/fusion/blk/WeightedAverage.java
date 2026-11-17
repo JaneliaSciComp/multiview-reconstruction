@@ -110,8 +110,14 @@ class WeightedAverage
 				weights.get( i ).copy( interval, tmpW );
 				for ( int x = 0; x < len; ++x )
 				{
-					sumI[ x ] += tmpW[ x ] * tmpI[ x ];
-					sumW[ x ] += tmpW[ x ];
+					final float w = tmpW[ x ];
+
+					// a view without weight does not contribute, whatever its value is (0 * NaN is NaN)
+					if ( w != 0 )
+					{
+						sumI[ x ] += w * tmpI[ x ];
+						sumW[ x ] += w;
+					}
 				}
 			}
 

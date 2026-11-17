@@ -36,9 +36,11 @@ import ij.ImageJ;
 import ij.ImagePlus;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Cursor;
+import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
+import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.img.Img;
 import net.imglib2.img.ImgFactory;
 import net.imglib2.img.array.ArrayImgFactory;
@@ -56,6 +58,8 @@ import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.process.export.DisplayImage;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.ImagePortion;
+import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 
 public class BoundingBoxMinFilterThreshold implements BoundingBoxEstimation
@@ -115,14 +119,29 @@ public class BoundingBoxMinFilterThreshold implements BoundingBoxEstimation
 						Double.NaN,
 						downsampling );
 
-		// fuse the dataset
+		// fuse the dataset (2d images in the plane z = 0)
+		final Interval fusionInterval = FusionTools.adjustFor2d( views, spimData.getSequenceDescription().getViewDescriptions(), registrations, maxBBDS );
+		final int[] blockSize = new int[] { DisplayImage.defaultBlocksizePrecomputeX, DisplayImage.defaultBlocksizePrecomputeY, DisplayImage.defaultBlocksizePrecomputeZ };
+
+		final BlockSupplier< FloatType > fused =
+				BlkAffineFusion.init(
+						null,
+						spimData.getSequenceDescription().getImgLoader(),
+						views,
+						registrations,
+						spimData.getSequenceDescription().getViewDescriptions(),
+						FusionType.AVG_BLEND,
+						Double.NaN,
+						1,
+						null,
+						fusionInterval,
+						new FloatType(),
+						blockSize );
+
+		// the fused blocks start at 0 at the min of the bounding box
 		Img< FloatType > img =
 				FusionTools.copyImgNoTranslation(
-						FusionTools.fuseVirtual(
-								spimData.getSequenceDescription().getImgLoader(),
-								registrations,
-								spimData.getSequenceDescription().getViewDescriptions(),
-								views, FusionType.AVG_BLEND, 1, maxBBDS, null ),
+						BlkViews.cached( fused, new FinalInterval( fusionInterval.dimensionsAsLongArray() ), blockSize ),
 						new ArrayImgFactory<>( new FloatType() ),
 						new FloatType(),
 						service );

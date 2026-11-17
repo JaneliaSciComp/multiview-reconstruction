@@ -25,6 +25,7 @@ package net.preibisch.mvrecon.fiji.plugin.interestpointdetection;
 import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.HashMap;
@@ -45,16 +46,20 @@ import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import mpicbg.spim.data.sequence.VoxelDimensions;
 import net.imglib2.Dimensions;
+import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RandomAccessibleInterval;
+import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.converter.Converters;
 import net.imglib2.img.display.imagej.ImageJFunctions;
 import net.imglib2.img.imageplus.ImagePlusImgFactory;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.ConstantUtils;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
+import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.plugin.Filter_Detections;
 import net.preibisch.mvrecon.fiji.plugin.Filter_Detections.FilterParameters;
@@ -72,6 +77,9 @@ import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.export.DisplayImage;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointdetection.NoiseFloor;
@@ -1128,16 +1136,7 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 						Double.NaN,
 						ds );
 
-		// TODO: change to block processing
-		RandomAccessibleInterval< FloatType > img = FusionTools.fuseVirtual(
-				imgLoader,
-				registrationsAdjusted,
-				viewDescriptions,
-				group.getViews(),
-				FusionType.AVG_BLEND,
-				DisplayFusedImagesPopup.defaultInterpolation,
-				bbDS,
-				null );
+		RandomAccessibleInterval< FloatType > img = fuseGroup( imgLoader, registrationsAdjusted, viewDescriptions, group.getViews(), bbDS );
 
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Fusing temporary image ... " );
 
@@ -1167,5 +1166,50 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Wrapping ImagePlus around fused image ... " );
 
 		return FusionTools.getImagePlusInstance( img, true, nameForGroup( group ), this.minIntensity, this.maxIntensity, DisplayImage.service );
+	}
+
+	/**
+	 * Fuses the views of a group for the interactive preview: the average of the views with blending, interpolated as
+	 * "Display fused" does it. 2d images are fused in the plane z = 0 (FusionTools.adjustFor2d).
+	 *
+	 * @param imgLoader - opens the views
+	 * @param registrations - the transformations of the views to the (downsampled) fused image (modified for 2d images)
+	 * @param viewDescriptions - the descriptions of the views
+	 * @param views - the views of the group
+	 * @param boundingBox - the (downsampled) bounding box to fuse
+	 * @return the fused image of the bounding box, not yet computed (it is computed in blocks when it is accessed), with a min of 0
+	 */
+	protected RandomAccessibleInterval< FloatType > fuseGroup(
+			final ImgLoader imgLoader,
+			final Map< ViewId, AffineTransform3D > registrations,
+			final Map< ViewId, ViewDescription > viewDescriptions,
+			final Collection< ? extends ViewId > views,
+			final Interval boundingBox )
+	{
+		final Interval bb = FusionTools.adjustFor2d( views, viewDescriptions, registrations, boundingBox );
+
+		// no view touches the bounding box (e.g. a part in z between the views): an empty image (the block-based fusion needs a view)
+		if ( LazyFusionTools.overlappingViewIds( bb, views, registrations, LazyFusionTools.assembleDimensions( views, viewDescriptions ), LazyFusionTools.defaultAffineExpansion ).isEmpty() )
+			return Views.interval( ConstantUtils.constantRandomAccessible( new FloatType(), bb.numDimensions() ), new FinalInterval( bb.dimensionsAsLongArray() ) );
+
+		final int[] blockSize = new int[] { DisplayImage.defaultBlocksizePrecomputeX, DisplayImage.defaultBlocksizePrecomputeY, DisplayImage.defaultBlocksizePrecomputeZ };
+
+		final BlockSupplier< FloatType > fused =
+				BlkAffineFusion.init(
+						null,
+						imgLoader,
+						views,
+						registrations,
+						viewDescriptions,
+						FusionType.AVG_BLEND,
+						Double.NaN,
+						DisplayFusedImagesPopup.defaultInterpolation,
+						null,
+						bb,
+						new FloatType(),
+						blockSize );
+
+		// the fused blocks start at 0 at the min of the bounding box
+		return BlkViews.cached( fused, new FinalInterval( bb.dimensionsAsLongArray() ), blockSize );
 	}
 }

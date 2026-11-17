@@ -1,0 +1,429 @@
+/*-
+ * #%L
+ * Software for the reconstruction of multi-view microscopic acquisitions
+ * like Selective Plane Illumination Microscopy (SPIM) Data.
+ * %%
+ * Copyright (C) 2012 - 2026 Multiview Reconstruction developers.
+ * %%
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation, either version 2 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program.  If not, see
+ * <http://www.gnu.org/licenses/gpl-2.0.html>.
+ * #L%
+ */
+package net.preibisch.mvrecon.tests;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
+import mpicbg.spim.data.generic.sequence.BasicViewDescription;
+import mpicbg.spim.data.registration.ViewTransformAffine;
+import mpicbg.spim.data.sequence.ViewId;
+import net.imglib2.Cursor;
+import net.imglib2.FinalInterval;
+import net.imglib2.Interval;
+import net.imglib2.RandomAccessibleInterval;
+import net.imglib2.algorithm.blocks.BlockSupplier;
+import net.imglib2.realtransform.AffineTransform3D;
+import net.imglib2.type.numeric.RealType;
+import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.Util;
+import net.imglib2.view.Views;
+import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
+import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
+import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
+import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval.Fusion;
+import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
+import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
+
+/**
+ * The reference of the comparisons of the block-based fusion with the old virtual fusion ({@link TestBlkViews},
+ * {@link TestFusionPorts}): the old fused image re-created from the old building blocks that stay
+ * ({@link TransformView}, {@link TransformWeight}, {@link FusedRandomAccessibleInterval}), without
+ * {@code FusionTools.fuseVirtual}, and the measures two images are compared by.
+ */
+public class OldFusion
+{
+	/**
+	 * What {@code FusionTools.fuseVirtual} did for {@code FusionType.AVG_BLEND} without intensity adjustments
+	 * (its code): the views that overlap the bounding box, opened as the transformation asks for, each
+	 * transformed with an outside value of 0 and weighted by its blending (default range and border,
+	 * adjusted to the scaling of the view), averaged. A 2d dataset (all views have size 1 in z) is fused
+	 * in the plane z = 0 by the 2d classes of the old fusion, which ignore z: the bounding box is set to 0 in
+	 * z, as are the translations in z of registrations that are 2d apart from a scaling in z.
+	 *
+	 * @return the virtually fused image of the bounding box, zero-min
+	 */
+	public static RandomAccessibleInterval< FloatType > fuseAvgBlend(
+			final BasicImgLoader imgloader,
+			final Map< ViewId, ? extends AffineTransform3D > registrations,
+			final Map< ViewId, ? extends BasicViewDescription< ? > > viewDescriptions,
+			final Collection< ? extends ViewId > views,
+			final int interpolation,
+			final Interval boundingBox )
+	{
+		if ( FusionTools.is2d( views.stream().map( v -> viewDescriptions.get( v ) ).collect( Collectors.toList() ) ) )
+			return fuseViews( imgloader, inPlane( registrations, views ), viewDescriptions, views, interpolation, inPlane( boundingBox ) );
+		else
+			return fuseViews( imgloader, registrations, viewDescriptions, views, interpolation, boundingBox );
+	}
+
+	/**
+	 * @return copies of the registrations of the views as fuseVirtual changed them for 2d views: a translation in z
+	 *         of 0 if the registration is 2d apart from a scaling in z ("just scale 3d"), otherwise unchanged
+	 */
+	private static Map< ViewId, AffineTransform3D > inPlane( final Map< ViewId, ? extends AffineTransform3D > registrations, final Collection< ? extends ViewId > views )
+	{
+		final Map< ViewId, AffineTransform3D > inPlane = new HashMap<>();
+
+		for ( final ViewId viewId : views )
+		{
+			final AffineTransform3D transform = registrations.get( viewId ).copy();
+
+			boolean justScale3d = true;
+			for ( int d1 = 0; d1 < 3; d1++ )
+				for ( int d2 = 0; d2 < 3; d2++ )
+					if ( ( d1 > 1 || d2 > 1 ) && d1 != d2 && transform.get( d1, d2 ) != 0 )
+						justScale3d = false;
+
+			if ( justScale3d )
+				transform.set( 0, 2, 3 );
+
+			inPlane.put( viewId, transform );
+		}
+
+		return inPlane;
+	}
+
+	/** @return the bounding box in x and y at z = 0 */
+	private static Interval inPlane( final Interval boundingBox )
+	{
+		return new FinalInterval( new long[] { boundingBox.min( 0 ), boundingBox.min( 1 ), 0 }, new long[] { boundingBox.max( 0 ), boundingBox.max( 1 ), 0 } );
+	}
+
+	@SuppressWarnings( { "rawtypes", "unchecked" } )
+	private static RandomAccessibleInterval< FloatType > fuseViews(
+			final BasicImgLoader imgloader,
+			final Map< ViewId, ? extends AffineTransform3D > registrations,
+			final Map< ViewId, ? extends BasicViewDescription< ? > > viewDescriptions,
+			final Collection< ? extends ViewId > views,
+			final int interpolation,
+			final Interval bb )
+	{
+		final ArrayList< ViewId > viewIdsToProcess =
+				LazyFusionTools.overlappingViewIds(
+						bb,
+						views,
+						registrations,
+						LazyFusionTools.assembleDimensions( views, viewDescriptions ),
+						LazyFusionTools.defaultAffineExpansion );
+
+		final ArrayList< RandomAccessibleInterval< FloatType > > images = new ArrayList<>();
+		final ArrayList< RandomAccessibleInterval< FloatType > > weights = new ArrayList<>();
+
+		Collections.sort( viewIdsToProcess );
+
+		for ( final ViewId viewId : viewIdsToProcess )
+		{
+			final AffineTransform3D model = registrations.get( viewId ).copy();
+
+			final double[] usedDownsampleFactors = new double[ 3 ];
+			final RandomAccessibleInterval inputImg = DownsampleTools.openDownsampled( imgloader, viewId, model, usedDownsampleFactors );
+
+			images.add( TransformView.transformView( inputImg, model, bb, 0, interpolation ) );
+
+			final float[] blending = Util.getArrayFromValue( FusionTools.defaultBlendingRange, 3 );
+			final float[] border = Util.getArrayFromValue( FusionTools.defaultBlendingBorder, 3 );
+
+			FusionTools.adjustBlending( viewDescriptions.get( viewId ), blending, border, model );
+
+			weights.add( TransformWeight.transformBlending( new FinalInterval( inputImg ), border, blending, model, bb ) );
+		}
+
+		return new FusedRandomAccessibleInterval( new FinalInterval( bb.dimensionsAsLongArray() ), Fusion.AVG, images, weights );
+	}
+
+	/**
+	 * The sum of the blending weights of the block-based fusion for the views that
+	 * {@link #fuseAvgBlend(BasicImgLoader, Map, Map, Collection, int, Interval)} fuses: how much weight the
+	 * fused pixels have (for a 2d dataset in the plane z = 0, {@code FusionTools.adjustFor2d}).
+	 *
+	 * @return the sum of the weights in the bounding box, zero-min
+	 */
+	@SuppressWarnings( "rawtypes" )
+	public static RandomAccessibleInterval< FloatType > sumOfBlendingWeights(
+			final BasicImgLoader imgloader,
+			final Map< ViewId, ? extends AffineTransform3D > allRegistrations,
+			final Map< ViewId, ? extends BasicViewDescription< ? > > viewDescriptions,
+			final Collection< ? extends ViewId > views,
+			final Interval boundingBox )
+	{
+		// as the ported code does it
+		final Map< ViewId, AffineTransform3D > registrations = new HashMap<>();
+		for ( final ViewId viewId : views )
+			registrations.put( viewId, allRegistrations.get( viewId ).copy() );
+
+		final Interval bb = FusionTools.adjustFor2d( views, viewDescriptions, registrations, boundingBox );
+
+		final List< BlockSupplier< FloatType > > weights = new ArrayList<>();
+
+		for ( final ViewId viewId : views )
+		{
+			final AffineTransform3D model = registrations.get( viewId ).copy();
+			final RandomAccessibleInterval inputImg = DownsampleTools.openDownsampled( imgloader, viewId, model );
+
+			final float[] blending = Util.getArrayFromValue( FusionTools.defaultBlendingRange, 3 );
+			final float[] border = Util.getArrayFromValue( FusionTools.defaultBlendingBorder, 3 );
+
+			FusionTools.adjustBlending( viewDescriptions.get( viewId ), blending, border, model );
+
+			weights.add( BlkViews.blending( new FinalInterval( inputImg ), border, blending, model ) );
+		}
+
+		return Views.zeroMin( BlkViews.cached( BlkViews.sum( weights, null ), bb, 64 ) );
+	}
+
+	/**
+	 * Two fused images (average with blending) of the old and of the block-based fusion differ by the two tables
+	 * of the blending ramp (see {@link TestBlkViews}): the weights differ by up to 0.003, and the weighted average
+	 * divides by the sum of the weights, so the smaller that sum, the more the fused value can differ. Asserts the
+	 * largest difference relative to the intensity range of the old image by the sum of the weights: below 0.005
+	 * where the sum is at least 0.5, below 0.02 from 0.1 to 0.5, below 0.1 from 0.01 to 0.1, and that no pixel with
+	 * a sum of at least 0.1 differs by more than 1% of the range. Below 0.01, at the rim of the fused data where all
+	 * views are at the very beginning of their ramps, there is no bound: the proportions of the views differ, and the
+	 * outermost pixels have data in the new image only (the old weight is exactly 0 for the first 0.0005 of the ramp).
+	 *
+	 * @param name - what is compared, for the output
+	 * @param old - the old fused image
+	 * @param neu - the new fused image, same size
+	 * @param sumOfWeights - the sum of the blending weights of the views, same size
+	 * @return the difference over all pixels
+	 */
+	public static Difference assertFusedAlike(
+			final String name,
+			final RandomAccessibleInterval< ? extends RealType< ? > > old,
+			final RandomAccessibleInterval< ? extends RealType< ? > > neu,
+			final RandomAccessibleInterval< ? extends RealType< ? > > sumOfWeights )
+	{
+		final Difference all = compare( old, neu );
+		final Difference high = compare( old, neu, sumOfWeights, 0.5, Double.MAX_VALUE );
+		final Difference mid = compare( old, neu, sumOfWeights, 0.1, 0.5 );
+		final Difference low = compare( old, neu, sumOfWeights, 0.01, 0.1 );
+		final Difference rim = compare( old, neu, sumOfWeights, -1, 0.01 );
+
+		System.out.println( name + ": " + all );
+		System.out.println( name + ", by the sum of the weights (pixels, max abs diff relative to the range, pixels differing by > 1% of the range): " +
+				">= 0.5: " + high.n + ", " + high.maxRel() + ", " + high.numAbove1Percent +
+				"; 0.1 to 0.5: " + mid.n + ", " + mid.maxRel() + ", " + mid.numAbove1Percent +
+				"; 0.01 to 0.1: " + low.n + ", " + low.maxRel() + ", " + low.numAbove1Percent +
+				"; below 0.01: " + rim.n + ", " + rim.maxRel() + ", " + rim.numAbove1Percent );
+
+		assertTrue( high.maxRel() < 0.005, name + ": " + high );
+		assertTrue( mid.maxRel() < 0.02, name + ": " + mid );
+		assertTrue( low.maxRel() < 0.1, name + ": " + low );
+		assertEquals( 0, high.numAbove1Percent + mid.numAbove1Percent, name );
+		assertEquals( all.n, high.n + mid.n + low.n + rim.n, name );
+
+		return all;
+	}
+
+	/**
+	 * Gives the views of a dataset (the simulated ones are registered by their calibration only, all at the
+	 * same place) different transformations: rotations about different axes around the center of the views and
+	 * translations by fractions of a pixel, so that the views overlap partly and no pixel grid lines up.
+	 */
+	public static void registerDifferently( final SpimData2 spimData, final List< ViewId > viewIds )
+	{
+		final double[][] axisAngleShift = new double[][] {
+			{ 2, 0.10, 3.3, -2.6, 1.2 },
+			{ 0, -0.35, -11.4, 7.7, 5.5 },
+			{ 1, 0.60, 20.2, -9.1, -6.3 } };
+
+		for ( int i = 0; i < viewIds.size(); ++i )
+		{
+			final ViewId viewId = viewIds.get( i );
+			final double[] p = axisAngleShift[ i % axisAngleShift.length ];
+
+			spimData.getViewRegistrations().getViewRegistration( viewId ).updateModel();
+			final AffineTransform3D model = spimData.getViewRegistrations().getViewRegistration( viewId ).getModel();
+			final double[] center = new double[ 3 ];
+			final long[] size = spimData.getSequenceDescription().getViewDescription( viewId ).getViewSetup().getSize().dimensionsAsLongArray();
+			model.apply( new double[] { ( size[ 0 ] - 1 ) / 2.0, ( size[ 1 ] - 1 ) / 2.0, ( size[ 2 ] - 1 ) / 2.0 }, center );
+
+			final AffineTransform3D t = new AffineTransform3D();
+			t.translate( -center[ 0 ], -center[ 1 ], -center[ 2 ] );
+			t.rotate( ( int )p[ 0 ], p[ 1 ] );
+			t.translate( center[ 0 ] + p[ 2 ], center[ 1 ] + p[ 3 ], center[ 2 ] + p[ 4 ] );
+
+			spimData.getViewRegistrations().getViewRegistration( viewId ).preconcatenateTransform( new ViewTransformAffine( "test: view " + i, t ) );
+			spimData.getViewRegistrations().getViewRegistration( viewId ).updateModel();
+		}
+	}
+
+	/** how two images of the same size differ */
+	public static class Difference
+	{
+		/** number of pixels */
+		public long n;
+
+		/** Pearson correlation of the two images */
+		public double correlation;
+
+		/** max and mean absolute difference */
+		public double maxAbs, meanAbs;
+
+		/** the intensity range of the first image (the reference) */
+		public double min, max;
+
+		/** number of pixels that differ by more than 1% of the intensity range of the reference */
+		public long numAbove1Percent;
+
+		/** pixels that are NaN in both images, only in the reference, only in the other one; they are not part of the other measures */
+		public long nanBoth, nanOnlyReference, nanOnlyOther;
+
+		public double range() { return max - min; }
+
+		/** @return max absolute difference relative to the intensity range of the reference */
+		public double maxRel() { return maxAbs / range(); }
+
+		/** @return mean absolute difference relative to the intensity range of the reference */
+		public double meanRel() { return meanAbs / range(); }
+
+		@Override
+		public String toString()
+		{
+			return "n=" + n + ", range=[" + min + ", " + max + "], correlation=" + correlation +
+					", max abs diff=" + maxAbs + " (" + maxRel() + " of the range), mean abs diff=" + meanAbs + " (" + meanRel() + " of the range)" +
+					", pixels differing by > 1% of the range: " + numAbove1Percent +
+					( nanBoth + nanOnlyReference + nanOnlyOther == 0 ? "" : ", NaN in both: " + nanBoth + ", only in the reference: " + nanOnlyReference + ", only in the other: " + nanOnlyOther );
+		}
+	}
+
+	/**
+	 * @param reference - an image
+	 * @param other - an image of the same size (their mins can differ)
+	 * @return how they differ
+	 */
+	public static Difference compare(
+			final RandomAccessibleInterval< ? extends RealType< ? > > reference,
+			final RandomAccessibleInterval< ? extends RealType< ? > > other )
+	{
+		return compare( reference, other, null, 0, 0 );
+	}
+
+	/**
+	 * @param reference - an image
+	 * @param other - an image of the same size (their mins can differ)
+	 * @param weight - an image of the same size that selects the pixels to compare, or null for all pixels
+	 * @param minWeight - pixels with {@code minWeight <= weight < maxWeight} are compared
+	 * @param maxWeight - see minWeight
+	 * @return how they differ in the selected pixels ({@code n} is their number; the range is the one of all pixels of the reference)
+	 */
+	public static Difference compare(
+			final RandomAccessibleInterval< ? extends RealType< ? > > reference,
+			final RandomAccessibleInterval< ? extends RealType< ? > > other,
+			final RandomAccessibleInterval< ? extends RealType< ? > > weight,
+			final double minWeight,
+			final double maxWeight )
+	{
+		if ( !Arrays.equals( reference.dimensionsAsLongArray(), other.dimensionsAsLongArray() ) )
+			throw new IllegalArgumentException( "The images differ in size: " + Util.printInterval( reference ) + " and " + Util.printInterval( other ) );
+
+		final Difference diff = new Difference();
+		diff.min = Double.MAX_VALUE;
+		diff.max = -Double.MAX_VALUE;
+
+		// two passes: the range of the reference first
+		for ( final RealType< ? > t : Views.flatIterable( reference ) )
+		{
+			final double v = t.getRealDouble();
+
+			if ( Double.isNaN( v ) )
+				continue;
+
+			diff.min = Math.min( diff.min, v );
+			diff.max = Math.max( diff.max, v );
+		}
+
+		final double onePercent = 0.01 * diff.range();
+
+		final Cursor< ? extends RealType< ? > > a = Views.flatIterable( reference ).cursor();
+		final Cursor< ? extends RealType< ? > > b = Views.flatIterable( other ).cursor();
+		final Cursor< ? extends RealType< ? > > w = ( weight == null ) ? null : Views.flatIterable( weight ).cursor();
+
+		double sumA = 0, sumB = 0, sumAA = 0, sumBB = 0, sumAB = 0, sumAbs = 0;
+
+		while ( a.hasNext() )
+		{
+			final double va = a.next().getRealDouble();
+			final double vb = b.next().getRealDouble();
+
+			if ( w != null )
+			{
+				final double vw = w.next().getRealDouble();
+
+				if ( vw < minWeight || vw >= maxWeight )
+					continue;
+			}
+
+			if ( Double.isNaN( va ) || Double.isNaN( vb ) )
+			{
+				if ( Double.isNaN( va ) && Double.isNaN( vb ) )
+					++diff.nanBoth;
+				else if ( Double.isNaN( va ) )
+					++diff.nanOnlyReference;
+				else
+					++diff.nanOnlyOther;
+
+				continue;
+			}
+
+			final double d = Math.abs( va - vb );
+
+			sumA += va;
+			sumB += vb;
+			sumAA += va * va;
+			sumBB += vb * vb;
+			sumAB += va * vb;
+			sumAbs += d;
+
+			diff.maxAbs = Math.max( diff.maxAbs, d );
+
+			if ( d > onePercent )
+				++diff.numAbove1Percent;
+
+			++diff.n;
+		}
+
+		final double covariance = sumAB / diff.n - ( sumA / diff.n ) * ( sumB / diff.n );
+		final double varA = sumAA / diff.n - ( sumA / diff.n ) * ( sumA / diff.n );
+		final double varB = sumBB / diff.n - ( sumB / diff.n ) * ( sumB / diff.n );
+
+		diff.correlation = covariance / Math.sqrt( varA * varB );
+		diff.meanAbs = sumAbs / diff.n;
+
+		return diff;
+	}
+}
