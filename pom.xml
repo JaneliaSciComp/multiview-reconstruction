@@ -427,6 +427,11 @@ like Selective Plane Illumination Microscopy (SPIM) Data.</description>
 								<transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
 									<resource>META-INF/json/mpicbg.spim.data.generic.sequence.ImgLoaderIo</resource>
 								</transformer>
+								<!-- view setup attributes: spim_data's jar lists channel, angle, illumination and tile, this project's jar the
+								     shear of stage-scanned stacks; if only one copy is kept the others are silently not read or written -->
+								<transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
+									<resource>META-INF/json/mpicbg.spim.data.generic.base.ViewSetupAttributeIo</resource>
+								</transformer>
 								<!-- n5 discovers codecs, compressions and chunk layouts through these SciJava annotation indexes; every
 								     n5 jar ships its own copy, so they must be merged or e.g. the Zarr v3 chunk grid stays unregistered -->
 								<transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">

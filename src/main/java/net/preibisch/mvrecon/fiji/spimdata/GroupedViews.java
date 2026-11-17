@@ -33,6 +33,7 @@ import mpicbg.spim.data.generic.sequence.BasicViewDescription;
 import mpicbg.spim.data.sequence.SequenceDescription;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 
 public class GroupedViews extends ViewId
 {
@@ -81,7 +82,7 @@ public class GroupedViews extends ViewId
 
 					for ( final String key : map1.keySet() )
 					{
-						if ( key.toLowerCase().equals( "channel" ) )
+						if ( key.toLowerCase().equals( "channel" ) || key.equals( Shear.NAME ) )
 							continue;
 
 						if ( map1.containsKey( key ) && map2.containsKey( key ) )

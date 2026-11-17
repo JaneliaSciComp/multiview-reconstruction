@@ -45,6 +45,7 @@ import net.imglib2.util.ValuePair;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.MatcherPairwiseTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.PairwiseResult;
@@ -88,7 +89,7 @@ public class DetectChromaticAbberation
 
 					for ( final Entity e1 : vd1.getViewSetup().getAttributes().values() )
 						for ( final Entity e2 : vd2.getViewSetup().getAttributes().values() )
-							if ( e1.getClass().equals( e2.getClass() ) && !e1.getClass().equals( Channel.class ) && e1.getId() != e2.getId() )
+							if ( e1.getClass().equals( e2.getClass() ) && !e1.getClass().equals( Channel.class ) && !( e1 instanceof Shear ) && e1.getId() != e2.getId() )
 								misMatch = true;
 
 					if ( !misMatch )

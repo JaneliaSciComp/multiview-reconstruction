@@ -56,6 +56,7 @@ import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader.OMEZARR
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.StitchingResults;
 
 public class Switch_Attributes implements PlugIn
@@ -159,7 +160,12 @@ public class Switch_Attributes implements PlugIn
 						throw new RuntimeException( "unexpected value: " + index1 );
 				}
 
-				setupsNew.add( new ViewSetup(vs.getId(), vs.getName(), vs.getSize(), vs.getVoxelSize(), newTile, newChannel, newAngle, newIllum ) );
+				final ViewSetup vsNew = new ViewSetup(vs.getId(), vs.getName(), vs.getSize(), vs.getVoxelSize(), newTile, newChannel, newAngle, newIllum );
+
+				// a sheared view stays sheared: the image loader, which is kept, reads the shear from the view setup
+				Shear.set( vsNew, Shear.of( vs ) );
+
+				setupsNew.add( vsNew );
 			}
 
 			final SequenceDescription sdNew = new SequenceDescription( sd.getTimePoints(), setupsNew );

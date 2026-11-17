@@ -64,6 +64,7 @@ import net.preibisch.mvrecon.fiji.plugin.util.PluginHelper;
 import net.preibisch.mvrecon.fiji.spimdata.EmptyEntity;
 import net.preibisch.mvrecon.fiji.spimdata.NamePattern;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import util.URITools;
 
 /**
@@ -916,6 +917,10 @@ public abstract class GenericLoadParseQueryXML<
 	{
 		final ArrayList< String > attributes = new ArrayList< String >();
 		attributes.addAll( data.getSequenceDescription().getViewSetupsOrdered().get( 0 ).getAttributes().keySet() );
+
+		// the shear of a stage-scanned stack is nothing to select views by: it is not listed or queried, and a view
+		// setup without it gets no placeholder entity (which would be stored as the shear of an unsheared view setup)
+		attributes.remove( Shear.NAME );
 
 		// the attributes are ordered by alphabet (or user defined) so that the details and then queried in the same order
 		if ( comparator == null )

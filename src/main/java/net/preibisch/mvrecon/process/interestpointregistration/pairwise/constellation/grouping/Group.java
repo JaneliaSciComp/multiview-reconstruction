@@ -43,6 +43,7 @@ import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.util.Pair;
 import net.imglib2.util.ValuePair;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 
 public class Group< V > implements Iterable< V >, Serializable
 {
@@ -236,6 +237,10 @@ public class Group< V > implements Iterable< V >, Serializable
 			}
 
 			for (Entity e : vd.getViewSetup().getAttributes().values()) {
+				// the shear of a stage-scanned stack is nothing to group views by
+				if ( e instanceof Shear )
+					continue;
+
 				if ((combine && !groupingFactors.contains(e.getClass())) || (!combine && groupingFactors.contains(e.getClass())) )
 					key.add(e);
 			}
@@ -329,7 +334,7 @@ public class Group< V > implements Iterable< V >, Serializable
 
 					for ( final String key : map1.keySet() )
 					{
-						if ( key.toLowerCase().equals( "channel" ) )
+						if ( key.toLowerCase().equals( "channel" ) || key.equals( Shear.NAME ) )
 							continue;
 
 						if ( map1.containsKey( key ) && map2.containsKey( key ) )

@@ -54,6 +54,7 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.XmlIoViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.XmlIoPointSpreadFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.StitchingResults;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.XmlIoStitchingResults;
 import util.URITools;
@@ -75,6 +76,9 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 	public XmlIoSpimData2()
 	{
 		super( SpimData2.class, new XmlIoSequenceDescription(), new XmlIoViewRegistrations() );
+
+		// view setup attributes (channel, ..., and the shear of stage-scanned stacks) must be readable and writable
+		Shear.checkAttributeRegistry();
 
 		this.xmlViewsInterestPoints = new XmlIoViewInterestPoints();
 		this.handledTags.add( xmlViewsInterestPoints.getTag() );
@@ -111,10 +115,29 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 
 	public URI lastURI() { return lastURI; }
 
+	/**
+	 * Refuses a dataset in which two different shears of stage-scanned stacks have the same id (the XML lists them by
+	 * id, one would replace the other). Called before anything is touched: the XML file is opened, and so emptied,
+	 * before its content is assembled.
+	 */
+	private static void checkShears( final SpimData2 spimData ) throws SpimDataException
+	{
+		try
+		{
+			Shear.checkIds( spimData.getSequenceDescription().getViewSetups().values() );
+		}
+		catch ( final IllegalStateException e )
+		{
+			throw new SpimDataException( e.getMessage() );
+		}
+	}
+
 	@Deprecated
 	@Override
 	public void save( final SpimData2 spimData, String xmlPath ) throws SpimDataException
 	{
+		checkShears( spimData );
+
 		// old loading code with copying files
 		this.lastURI = URITools.toURI( xmlPath );
 
@@ -179,6 +202,8 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 	{
 		try
 		{
+			checkShears( spimData );
+
 			URITools.saveSpimData( spimData, xmlURI, this );
 		}
 		catch (SpimDataException e)
@@ -293,6 +318,9 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 	@Override
 	public Element toXml( final SpimData2 spimData, final URI xmlFileDirectory ) throws SpimDataException
 	{
+		// the save methods have checked already; this is for callers that write the XML themselves
+		checkShears( spimData );
+
 		final Element root = super.toXml( spimData, xmlFileDirectory );
 
 		root.addContent( xmlViewsInterestPoints.toXml( spimData.getViewInterestPoints() ) );
