@@ -43,15 +43,14 @@ import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import mpicbg.spim.data.sequence.ViewSetup;
 import net.imglib2.Dimensions;
-import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.KDTree;
 import net.imglib2.neighborsearch.NearestNeighborSearchOnKDTree;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.util.Intervals;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
-import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.overlap.SimpleBoundingBoxOverlap;
@@ -61,7 +60,8 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * regions overlapping other views" of the detection dialog, {@code --overlappingOnly} of BigStitcher-Spark): the
  * points outside the overlaps serve no registration, and the regions are usually much smaller than the view.
  *
- * Geometry: a partner's full-resolution pixel box, mapped by the current registrations into the view and then into
+ * Geometry: a partner's full-resolution pixel box (its extent, {@link ViewExtent}: for a sheared partner the raw stack
+ * placed by the integer shear, not the canvas), mapped by the current registrations into the view and then into
  * the pixels of the opened (downsampled) image, intersected with that image ({@link #intersection}); one region per
  * partner, identical regions once and a region that lies inside another dropped ({@link #intervals}: the corner a
  * diagonal neighbour covers lies inside the strips of the side neighbours). Regions of different partners may still
@@ -70,8 +70,9 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * give the same detection). The partners of a view: the GUI takes the other selected volumes of the same timepoint,
  * i.e. one view per other tile or angle ({@link #otherVolumes}: other channels and illuminations of the same volume
  * see the same region, those of the view's own volume would only turn the regions into the whole view; the view in
- * the same channel and illumination represents a volume if selected, else the first), whose bounding boxes intersect
- * the view's ({@link #overlapping}); BigStitcher-Spark takes all other selected views unless told otherwise. A view
+ * the same channel and illumination represents a volume if selected, else the first), which overlap the view
+ * ({@link #overlapping}: the bounding boxes of the extents intersect and the extents pass the exact test, as for the
+ * pairs of a registration); BigStitcher-Spark takes all other selected views unless told otherwise. A view
  * without a partner has no regions and gets no points. No margin is added around a region.
  *
  * The detections themselves: {@code DoG.addInterestPoints} and {@code ScaleSpace.addInterestPoints} run one call per
@@ -106,7 +107,7 @@ public class OverlappingRegions
 
 	/**
 	 * The regions the GUI uses: for every view the other given views of the same timepoint that differ in tile or
-	 * angle ({@link #otherVolumes}) and whose bounding boxes intersect the view's ({@link #overlapping}). Views without
+	 * angle ({@link #otherVolumes}) and that overlap the view ({@link #overlapping}). Views without
 	 * a partner are logged (they get no points).
 	 *
 	 * @param data - the dataset
@@ -201,25 +202,29 @@ public class OverlappingRegions
 	 * @param data - the dataset
 	 * @param view - the view
 	 * @param candidates - the views to test
-	 * @return the candidates (other than the view) whose bounding box in world coordinates (the current registration,
-	 *         SimpleBoundingBoxOverlap) intersects the view's, in their order; empty if the view's size is unknown
+	 * @return the candidates (other than the view) that overlap the view in world coordinates (the current registration)
+	 *         as SimpleBoundingBoxOverlap defines it: the bounding boxes of the two extents intersect and the extents
+	 *         themselves pass the exact test (the extent of a view is its image box, for a sheared view its footprint,
+	 *         ViewExtent); in their order; empty if the view's size is unknown
 	 */
 	public static List< ViewId > overlapping( final SpimData data, final ViewId view, final Collection< ? extends ViewId > candidates )
 	{
 		final List< ViewId > result = new ArrayList<>();
-		final BoundingBox box = boundingBox( data, view );
+		final ViewExtent extent = extent( data, view );
 
-		if ( box == null )
+		if ( extent == null )
 			return result;
+
+		final AffineTransform3D model = model( data, view );
 
 		for ( final ViewId candidate : candidates )
 		{
 			if ( candidate.getTimePointId() == view.getTimePointId() && candidate.getViewSetupId() == view.getViewSetupId() )
 				continue;
 
-			final BoundingBox other = boundingBox( data, candidate );
+			final ViewExtent other = extent( data, candidate );
 
-			if ( other != null && SimpleBoundingBoxOverlap.overlaps( box, other ) )
+			if ( other != null && SimpleBoundingBoxOverlap.overlaps( extent, model, other, model( data, candidate ) ) )
 				result.add( plain( candidate ) );
 		}
 
@@ -230,6 +235,8 @@ public class OverlappingRegions
 	 * The region of a view that a partner covers: the partner's full-resolution pixel box {@code [0, dim-1]} mapped by
 	 * {@code mipmap^-1 * regView^-1 * regPartner} (the current registrations, the view's mipmap transform) into the
 	 * pixels of the opened image of the view, as the smallest containing integer interval, intersected with the image.
+	 * The box of a sheared partner is its extent (ViewExtent: the raw stack, placed by the integer shear), not its
+	 * canvas; the region itself is always a box of the opened image, for a sheared view of its canvas.
 	 *
 	 * @param data - the dataset
 	 * @param view - the view
@@ -240,17 +247,17 @@ public class OverlappingRegions
 	 */
 	public static Interval intersection( final SpimData data, final ViewId view, final ViewId partner, final Interval imageInterval, final AffineTransform3D mipmapTransform )
 	{
-		final Dimensions dim = dimensions( data, partner );
+		final ViewExtent extent = extent( data, partner );
 
-		if ( dim == null )
+		if ( extent == null )
 			return null;
 
-		// partner pixels -> world -> view pixels -> pixels of the opened image of the view
-		final AffineTransform3D t = model( data, partner ).copy();
+		// partner pixels (the box of its extent) -> world -> view pixels -> pixels of the opened image of the view
+		final AffineTransform3D t = extent.boxToWorld( model( data, partner ) );
 		t.preConcatenate( model( data, view ).inverse() );
 		t.preConcatenate( mipmapTransform.inverse() );
 
-		final Interval box = Intervals.smallestContainingInterval( t.estimateBounds( new FinalInterval( dim ) ) );
+		final Interval box = Intervals.smallestContainingInterval( t.estimateBounds( extent.box() ) );
 		final Interval region = Intervals.intersect( box, imageInterval );
 
 		return Intervals.isEmpty( region ) ? null : region;
@@ -430,10 +437,10 @@ public class OverlappingRegions
 		return vr.getModel();
 	}
 
-	/** @return the bounding box of a view in world coordinates (SimpleBoundingBoxOverlap), null if its size is unknown */
-	static BoundingBox boundingBox( final SpimData data, final ViewId view )
+	/** @return the extent of a view (its image box of full resolution, for a sheared view its raw stack placed by the integer shear), null if its size is unknown */
+	static ViewExtent extent( final SpimData data, final ViewId view )
 	{
-		final Dimensions dim = dimensions( data, view );
-		return dim == null ? null : SimpleBoundingBoxOverlap.getBoundingBox( dim, model( data, view ) );
+		return ViewExtent.of( data.getSequenceDescription().getViewDescription( view ).getViewSetup(), dimensions( data, view ) );
 	}
+
 }

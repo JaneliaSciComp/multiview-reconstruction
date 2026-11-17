@@ -196,7 +196,9 @@ public class ViewNeighbors
 
 	/**
 	 * For each view in {@code universe}, return the set of other views in {@code universe}
-	 * whose registered bounding-box overlaps it. Symmetric.
+	 * that overlap it as {@link SimpleBoundingBoxOverlap} defines it (the registered bounding
+	 * boxes overlap and the extents of the two views pass the exact test with its padding; the
+	 * extent of a sheared view is its footprint, not its canvas). Symmetric.
 	 */
 	public static Map< ViewId, Set< ViewId > > overlappingViews(
 			final SpimData2 data,
@@ -239,7 +241,8 @@ public class ViewNeighbors
 
 	/**
 	 * Per-click overlap query. Returns the views in {@code universe \ actual} whose
-	 * affine-transformed body intersects any view in {@code actual}.
+	 * affine-transformed body intersects any view in {@code actual}. The body of a view is its
+	 * extent ({@code ViewExtent}): the image box, for a sheared view the footprint, not the canvas.
 	 *
 	 * Two-stage pipeline:
 	 * <ol>

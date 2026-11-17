@@ -64,7 +64,6 @@ import mpicbg.spim.data.sequence.ViewId;
 import mpicbg.spim.data.sequence.ViewSetup;
 import mpicbg.spim.data.sequence.VoxelDimensions;
 import net.imglib2.Dimensions;
-import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RealInterval;
 import net.imglib2.RealPoint;
@@ -76,6 +75,7 @@ import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.CorrespondingInterestPoints;
@@ -568,6 +568,41 @@ public class TransformationTools
 			final AbstractModel< ? > computedModel,
 			final Model< ? > mapBackModel )
 	{
+		return computeMapBackModel( size, null, mapBackViewRegistration, computedModel, mapBackModel );
+	}
+
+	/**
+	 * The map-back model of a view from the corners of its extent: the top 4 corners of the image box of an ordinary
+	 * view (as {@link #computeMapBackModel(Dimensions, AffineTransform3D, AbstractModel, Model)} for its size), those
+	 * of the first raw plane, where the integer shear puts it in the canvas, of a sheared view; never the corners of
+	 * its canvas.
+	 *
+	 * @param extent - the extent of the view which is used to map back ({@link ViewExtent#of(mpicbg.spim.data.generic.sequence.BasicViewSetup)})
+	 * @param mapBackViewRegistration - the registration model of this view before computing the new registration
+	 * @param computedModel - the new model
+	 * @param mapBackModel - which model to use to map back (e.g. rigid, translation)
+	 * @return the transformation to map back, pre-concatenate this to all views that are registered
+	 */
+	public static AffineTransform3D computeMapBackModel(
+			final ViewExtent extent,
+			final AffineTransform3D mapBackViewRegistration,
+			final AbstractModel< ? > computedModel,
+			final Model< ? > mapBackModel )
+	{
+		return computeMapBackModel( extent.size(), extent.isImageBox() ? null : extent.boxToView(), mapBackViewRegistration, computedModel, mapBackModel );
+	}
+
+	/**
+	 * @param size - size of the box which is used to map back (the image, the raw stack of a sheared view)
+	 * @param boxToView - maps the box into the pixel coordinates of the view, null for the identity
+	 */
+	private static AffineTransform3D computeMapBackModel(
+			final Dimensions size,
+			final AffineTransform3D boxToView,
+			final AffineTransform3D mapBackViewRegistration,
+			final AbstractModel< ? > computedModel,
+			final Model< ? > mapBackModel )
+	{
 		if ( mapBackModel.getMinNumMatches() > 4 )
 		{
 			IOFunctions.println( "Cannot map back using a model that needs more than 4 points: " + mapBackModel.getClass().getSimpleName() );
@@ -585,6 +620,11 @@ public class TransformationTools
 					{ w, 0, 0 },
 					{ 0, h, 0 },
 					{ w, h, 0 } };
+
+			// the stack of a sheared view sits in its canvas
+			if ( boxToView != null )
+				for ( int i = 0; i < p.length; ++i )
+					boxToView.apply( p[ i ], p[ i ] );
 
 			// original coordinates == pa (from mapBackViewRegistration)
 			final double[][] pa = new double[ 4 ][ 3 ];
@@ -636,6 +676,17 @@ public class TransformationTools
 		filterForOverlappingInterestPoints(interestpoints, groups, registrations, viewDescriptions, Threads.numThreads() );
 	}
 
+	/**
+	 * Keeps the interest points of every view that overlap another view (one that is not in a group with it): a point
+	 * overlaps a view if it lies inside that view's extent ({@link ViewExtent}: the image box of an ordinary view, the
+	 * footprint of a sheared view, not its canvas). The lists of the map are replaced.
+	 *
+	 * @param interestpoints - the interest points per view and label, in world coordinates
+	 * @param groups - views of one group are not tested against each other
+	 * @param registrations - the registrations of the views
+	 * @param viewDescriptions - the view descriptions (for the view setups, which define the extents)
+	 * @param numThreads - the number of threads for the precomputation
+	 */
 	public static void filterForOverlappingInterestPoints(
 			final Map< ViewId, HashMap< String, Collection< InterestPoint > > > interestpoints,
 			final Collection< ? extends Group< ViewId > > groups,
@@ -665,16 +716,19 @@ public class TransformationTools
 			precomputePool.submit( () ->
 				interestpoints.keySet().parallelStream().forEach( viewId -> {
 					final AffineTransform3D transform = getTransform( viewId, registrations );
-					inverseTransforms.put( viewId, transform.inverse() );
 
+					// the extent of the view: its image box, the footprint of a sheared view (never its canvas)
 					final ViewDescription vd = viewDescriptions.get( viewId );
-					if ( vd != null && vd.getViewSetup().hasSize() )
+					final ViewExtent extent = vd == null ? null : ViewExtent.of( vd.getViewSetup() );
+
+					if ( extent != null )
 					{
-						final Dimensions dim = vd.getViewSetup().getSize();
-						viewIntervals.put( viewId, new FinalInterval( dim ) );
+						// world coordinates to the box of the extent: a point is inside the view if it lies in that box
+						inverseTransforms.put( viewId, extent.worldToBox( transform ) );
+						viewIntervals.put( viewId, extent.box() );
 
 						// Pre-compute world-space bounding box for overlap testing
-						viewBoundingBoxes.put( viewId, SimpleBoundingBoxOverlap.getBoundingBox( dim, transform ) );
+						viewBoundingBoxes.put( viewId, SimpleBoundingBoxOverlap.getBoundingBox( extent, transform ) );
 					}
 				})
 			).get();
@@ -743,7 +797,7 @@ public class TransformationTools
 
 							final RealPoint p = new RealPoint( 3 );
 
-							// Check if points intersect with this view
+							// Check if points intersect with this view (lie inside its extent)
 							for ( int i = points.size() - 1; i >= 0; --i )
 							{
 								final InterestPoint ip = points.get( i );

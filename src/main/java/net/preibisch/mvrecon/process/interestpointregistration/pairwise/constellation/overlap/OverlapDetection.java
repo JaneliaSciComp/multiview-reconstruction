@@ -26,6 +26,18 @@ import net.imglib2.RealInterval;
 
 public interface OverlapDetection< V >
 {
+	/**
+	 * @param view1 - a view
+	 * @param view2 - another view
+	 * @return whether the two views overlap, i.e. are a pair to compare
+	 */
 	public boolean overlaps( final V view1, final V view2 );
+
+	/**
+	 * @param view1 - a view
+	 * @param view2 - another view
+	 * @return a box in world coordinates around what the two views share, null if they share nothing. It may be null
+	 * 		for two views that {@link #overlaps(Object, Object)} (views that only touch).
+	 */
 	public RealInterval getOverlapInterval( final V view1, final V view2 );
 }

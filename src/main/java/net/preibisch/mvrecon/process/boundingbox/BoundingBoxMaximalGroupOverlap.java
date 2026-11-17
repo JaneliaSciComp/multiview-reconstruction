@@ -37,9 +37,9 @@ import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
 import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.registration.ViewRegistrations;
 import mpicbg.spim.data.sequence.ViewId;
-import net.imglib2.Dimensions;
 import net.imglib2.FinalInterval;
 import net.imglib2.FinalRealInterval;
+import net.imglib2.Interval;
 import net.imglib2.RealInterval;
 import net.imglib2.realtransform.AffineGet;
 import net.imglib2.realtransform.AffineTransform2D;
@@ -49,9 +49,15 @@ import net.imglib2.util.Intervals;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 
+/**
+ * The bounding box of what groups of views share: for every combination of one view per group the intersection of the
+ * bounding boxes of the views' extents in world coordinates, and the box around these. The extent of a view
+ * ({@link ViewExtent}) is its image box, for a sheared view its footprint.
+ */
 public class BoundingBoxMaximalGroupOverlap< V extends ViewId > implements BoundingBoxEstimation
 {
 	final Collection< ? extends Iterable< V > > viewGroups;
@@ -85,15 +91,19 @@ public class BoundingBoxMaximalGroupOverlap< V extends ViewId > implements Bound
 
 			for ( ViewId view : group )
 			{
-				Dimensions viewSize = vss.get( view.getViewSetupId() ).getSize();
-				if ( viewSize == null )
+				// the extent of the view: its image box, for a sheared view the raw stack placed by the integer shear (not the canvas)
+				ViewExtent extent = ViewExtent.of( vss.get( view.getViewSetupId() ) );
+				if ( extent == null )
 				{
 					System.err.println( "WARNING: View " + view + " has no size, ignoring it." );
 					continue;
 				}
 
-				FinalInterval interval = new FinalInterval( viewSize );
+				Interval interval = extent.box();
 				AffineTransform3D model = vrs.getViewRegistration( view ).getModel();
+
+				if ( !extent.isImageBox() )
+					model = extent.boxToWorld( model );
 
 				ValuePair< RealInterval, AffineGet > viewI = new ValuePair< >( interval, model );
 				viewGroupInnerI.add( viewI );

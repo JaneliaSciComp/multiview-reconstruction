@@ -25,6 +25,7 @@ package net.preibisch.mvrecon.process.boundingbox;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.Map;
 
 import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
@@ -33,18 +34,28 @@ import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Dimensions;
 import net.imglib2.FinalRealInterval;
+import net.imglib2.RealInterval;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
+/**
+ * The bounding box around all views: the box around the corners of their extents ({@link ViewExtent}) in world
+ * coordinates. The extent of an ordinary view is its image box; the extent of a sheared view is its footprint (the raw
+ * stack, placed by the integer shear), not the canvas box that is its image size.
+ */
 public class BoundingBoxMaximal implements BoundingBoxEstimation
 {
 	final Collection< ViewId > views;
 	public final HashMap< ViewId, Dimensions > dimensions;
 	final HashMap< ViewId, AffineTransform3D > registrations;
+
+	/** the extents of the views, which this bounding box is the box around (made from a dataset: the footprints of its sheared views) */
+	final HashMap< ViewId, ViewExtent > extents;
 
 	public static boolean ignoreMissingViews = false;
 
@@ -55,6 +66,7 @@ public class BoundingBoxMaximal implements BoundingBoxEstimation
 		this.views = new ArrayList<>();
 		this.dimensions = new HashMap<>();
 		this.registrations = new HashMap<>();
+		this.extents = new HashMap<>();
 
 		this.views.addAll( views );
 
@@ -66,11 +78,19 @@ public class BoundingBoxMaximal implements BoundingBoxEstimation
 			final BasicViewDescription< ? > vd = data.getSequenceDescription().getViewDescriptions().get( viewId );
 			dimensions.put( viewId, ViewSetupUtils.getSizeOrLoad( vd.getViewSetup(), vd.getTimePoint(), data.getSequenceDescription().getImgLoader() ) );
 
+			// the image box, for a sheared view the raw stack and the integer shear
+			extents.put( viewId, ViewExtent.of( vd.getViewSetup(), dimensions.get( viewId ) ) );
+
 			data.getViewRegistrations().getViewRegistration( vd ).updateModel();
 			registrations.put( viewId, data.getViewRegistrations().getViewRegistration( vd ).getModel() );
 		}
 	}
 
+	/**
+	 * The bounding box around image boxes of the given sizes. The view setups are not known here, so a sheared view
+	 * would be taken with its canvas box; use {@link #BoundingBoxMaximal(Collection, AbstractSpimData)} or
+	 * {@link #computeMaxBoundingBox} with the extents of the views for a dataset that has sheared views.
+	 */
 	public BoundingBoxMaximal(
 			final Collection< ? extends ViewId > views,
 			final HashMap< ? extends ViewId, Dimensions > dimensions,
@@ -84,6 +104,11 @@ public class BoundingBoxMaximal implements BoundingBoxEstimation
 
 		this.views = new ArrayList<>();
 		this.views.addAll( views );
+
+		this.extents = new HashMap<>();
+		for ( final Map.Entry< ViewId, Dimensions > entry : this.dimensions.entrySet() )
+			if ( entry.getValue() != null )
+				this.extents.put( entry.getKey(), ViewExtent.of( entry.getValue() ) );
 	}
 
 	@Override
@@ -98,7 +123,7 @@ public class BoundingBoxMaximal implements BoundingBoxEstimation
 			maxBB[ d ] = -Double.MAX_VALUE;
 		}
 
-		computeMaxBoundingBoxDimensions( views, dimensions, registrations, minBB, maxBB );
+		computeMaxBoundingBox( views, extents, registrations, minBB, maxBB );
 
 		final BoundingBox maxsized = new BoundingBox( title, approximateLowerBound( minBB ), approximateUpperBound( maxBB ) );
 
@@ -126,6 +151,56 @@ public class BoundingBoxMaximal implements BoundingBoxEstimation
 	}
 
 	/**
+	 * The box around the extents of the views in world coordinates: around the corners of the image box of an ordinary
+	 * view, around the corners of the footprint of a sheared view.
+	 *
+	 * @param viewIds - view ids to process
+	 * @param extents - map vid to the extent of the view ({@link ViewExtent#of(mpicbg.spim.data.generic.sequence.BasicViewSetup)})
+	 * @param registrations - map vid to registrations
+	 * @param minBB - lower bounds to fill
+	 * @param maxBB - upper bounds to fill
+	 */
+	public static void computeMaxBoundingBox(
+			final Collection< ViewId > viewIds,
+			final Map< ViewId, ViewExtent > extents,
+			final Map< ViewId, AffineTransform3D > registrations,
+			final double[] minBB, final double[] maxBB )
+	{
+		for ( int d = 0; d < minBB.length; ++d )
+		{
+			minBB[ d ] = Double.MAX_VALUE;
+			maxBB[ d ] = -Double.MAX_VALUE;
+		}
+
+		for ( final ViewId viewId : viewIds )
+		{
+			final ViewExtent extent = extents.get( viewId );
+
+			if ( extent == null )
+			{
+				IOFunctions.println( "ERROR: ViewID"  + Group.pvid( viewId ) + " is not present in dimensions for MaximumBoundingBox.computeMaxBoundingBox()" );
+				continue;
+			}
+
+			if ( !registrations.containsKey( viewId ) )
+			{
+				IOFunctions.println( "ERROR: ViewID"  + Group.pvid( viewId ) + " is not present in registrations for MaximumBoundingBox.computeMaxBoundingBox()" );
+				continue;
+			}
+
+			final RealInterval interval = extent.boundingBox( registrations.get( viewId ) );
+
+			for ( int d = 0; d < minBB.length; ++d )
+			{
+				minBB[ d ] = Math.min( minBB[ d ], interval.realMin( d ) );
+				maxBB[ d ] = Math.max( maxBB[ d ], interval.realMax( d ) );
+			}
+		}
+	}
+
+	/**
+	 * The box around image boxes of the given sizes, see {@link #computeMaxBoundingBox} for the extents of views.
+	 *
 	 * @param viewIds - view ids to process
 	 * @param dimensions - map vid to dimensions
 	 * @param registrations - map vid to registrations

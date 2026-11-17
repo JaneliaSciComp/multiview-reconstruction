@@ -62,8 +62,10 @@ import net.preibisch.mvrecon.fiji.plugin.apply.ModelLink;
 import net.preibisch.mvrecon.fiji.plugin.queryXML.LoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxBigDataViewer;
 import net.preibisch.mvrecon.vecmath.Transform3D;
 
@@ -831,10 +833,27 @@ public class Apply_Transformation implements PlugIn
 					final Dimensions dim = vd.getViewSetup().getSize();
 
 					AffineTransform3D model = new AffineTransform3D();
-					model.set(
-							1, 0, 0, -dim.dimension( 0 )/2,
-							0, 1, 0, -dim.dimension( 1 )/2,
-							0, 0, 1, -dim.dimension( 2 )/2 );
+
+					if ( !Shear.isSheared( vd.getViewSetup() ) )
+					{
+						model.set(
+								1, 0, 0, -dim.dimension( 0 )/2,
+								0, 1, 0, -dim.dimension( 1 )/2,
+								0, 0, 1, -dim.dimension( 2 )/2 );
+					}
+					else
+					{
+						// the centre of a sheared view is the centre of its extent (the raw stack, placed by the integer shear), not of its canvas
+						final ViewExtent extent = ViewExtent.of( vd.getViewSetup() );
+						final double[] center = new double[] { extent.size().dimension( 0 )/2, extent.size().dimension( 1 )/2, extent.size().dimension( 2 )/2 };
+						extent.boxToView().apply( center, center );
+
+						model.set(
+								1, 0, 0, -center[ 0 ],
+								0, 1, 0, -center[ 1 ],
+								0, 0, 1, -center[ 2 ] );
+					}
+
 					ViewTransform vt = new ViewTransformAffine( "Center view", model );
 					vr.preconcatenateTransform( vt );
 
@@ -939,7 +958,16 @@ public class Apply_Transformation implements PlugIn
 				if (!viewsGroupedByAngle.containsKey( a ))
 					viewsGroupedByAngle.put( a, new ArrayList<>() );
 
-				viewsGroupedByAngle.get( a ).add( new ValuePair<>( dim, vr.getModel() ) );
+				if ( !Shear.isSheared( vd.getViewSetup() ) )
+				{
+					viewsGroupedByAngle.get( a ).add( new ValuePair<>( dim, vr.getModel() ) );
+				}
+				else
+				{
+					// the centre of mass of a sheared view is that of its extent (the raw stack, placed by the integer shear), not of its canvas
+					final ViewExtent extent = ViewExtent.of( vd.getViewSetup() );
+					viewsGroupedByAngle.get( a ).add( new ValuePair<>( extent.size(), extent.boxToWorld( vr.getModel() ) ) );
+				}
 			}
 		}
 

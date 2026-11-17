@@ -82,6 +82,7 @@ import net.preibisch.mvrecon.fiji.plugin.interestpointregistration.statistics.Ti
 import net.preibisch.mvrecon.fiji.plugin.queryXML.LoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.ExplorerWindow;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.interestpoint.MissingInterestPointsDialog;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
@@ -723,8 +724,10 @@ public class Interest_Point_Registration implements PlugIn
 				if ( mapBackModel != null )
 				{
 					final ViewId mapBackView = mapBackViews.get( subset ).getA();
+
+					// mapped back with the corners of the view's extent: its image box (of the given size), the raw stack of a sheared view
 					mapBack = TransformationTools.computeMapBackModel(
-							mapBackViews.get( subset ).getB(),
+							ViewExtent.of( viewSetups.get( mapBackView.getViewSetupId() ), mapBackViews.get( subset ).getB() ),
 							registrations.get( mapBackView ).getModel(),
 							models.get( mapBackView ).getModel(),
 							mapBackModel );

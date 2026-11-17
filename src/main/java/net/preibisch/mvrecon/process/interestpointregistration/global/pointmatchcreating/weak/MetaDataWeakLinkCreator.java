@@ -106,8 +106,11 @@ A:		for ( final ViewId v : views )
 
 					// we use the vertices of the intersection cube between the two views, they are
 					// in the coordinate system defined by the state of registrations BEFORE the first run of the global opt
+					// (for SimpleBoundingBoxOverlap the box around what the extents of the two views share, which is a
+					// polytope for rotated or sheared views; the vertices are sample points, they need not lie in both views)
 					final RealInterval overlap = overlapDetection.getOverlapInterval( viewA, viewB );
 
+					// the views overlap with the padding of the test but share no volume (they only touch)
 					if ( overlap == null )
 						continue;
 

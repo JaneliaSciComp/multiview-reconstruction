@@ -47,12 +47,15 @@ import mpicbg.spim.data.sequence.Angle;
 import mpicbg.spim.data.sequence.TimePoint;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Dimensions;
+import net.imglib2.realtransform.AffineGet;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.realtransform.Translation3D;
 import net.imglib2.util.Pair;
 import net.imglib2.util.ValuePair;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.plugin.util.PluginHelper;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
 
@@ -313,14 +316,88 @@ public class RegularTranformHelpers
 		return -1;
 	}
 
+	/**
+	 * The size of a view that a regular grid is spaced by ({@link #generateRegularGrid}): the size of its extent
+	 * ({@link ViewExtent}), i.e. the image size, and for a sheared view the size of the raw stack, never that of its
+	 * canvas (a tile of a stage scan is as wide as its raw stack).
+	 *
+	 * @param setup - the view setup
+	 * @return the size of the view for the grid
+	 */
+	public static Dimensions gridSize( final BasicViewSetup setup )
+	{
+		return Shear.isSheared( setup ) ? ViewExtent.size( setup ) : setup.getSize();
+	}
+
+	/**
+	 * The translation that puts a view at its position in a regular grid, to be pre-concatenated to the view's
+	 * calibration: the shift in pixels, brought into the coordinates behind the calibration.
+	 *
+	 * <p>
+	 * For an ordinary view the shift is multiplied by the diagonal of the calibration. The calibration of a sheared view
+	 * also carries the leftover shear, so there the whole matrix is applied to the shift (which differs from the
+	 * diagonal for a shift in z only): the origin of the raw stack ends up at {@code calibration * shift}. A centered
+	 * grid ({@code keepRotation}) was centered with half the size of the raw stack; for a sheared view the shift is
+	 * corrected so that it is the centre of the footprint, where the integer shear puts the centre of the raw stack,
+	 * that the grid is centered on.
+	 * </p>
+	 *
+	 * @param gridPosition - the position of the view in the grid in pixels ({@link #generateRegularGrid} for {@link #gridSize})
+	 * @param calibration - the "calibration" of the view (the last entry of its transform list)
+	 * @param setup - the view setup
+	 * @param centered - whether the grid was centered ({@code params.keepRotation})
+	 * @return the translation in the coordinates behind the calibration
+	 */
+	public static AffineTransform3D gridTranslation( final Translation3D gridPosition, final AffineGet calibration, final BasicViewSetup setup, final boolean centered )
+	{
+		// get translation and multiply shift with calibration
+		AffineTransform3D translation = new AffineTransform3D();
+		translation.set( gridPosition.copy().getRowPackedCopy());
+
+		if ( !Shear.isSheared( setup ) )
+		{
+			translation.set( translation.get( 0, 3 ) * calibration.get( 0, 0 ), 0, 3 );
+			translation.set( translation.get( 1, 3 ) * calibration.get( 1, 1 ), 1, 3 );
+			translation.set( translation.get( 2, 3 ) * calibration.get( 2, 2 ), 2, 3 );
+		}
+		else
+		{
+			final double[] shift = new double[] { translation.get( 0, 3 ), translation.get( 1, 3 ), translation.get( 2, 3 ) };
+
+			if ( centered )
+			{
+				// the grid was centered with half the size of the raw stack (getCenterTranslation),
+				// the integer shear puts that centre elsewhere relative to the origin of the raw stack
+				final ViewExtent extent = ViewExtent.of( setup );
+				final AffineTransform3D boxToView = extent.boxToView();
+				final double[] half = new double[ 3 ], center = new double[ 3 ], origin = new double[ 3 ];
+
+				for ( int d = 0; d < 3; ++d )
+					half[ d ] = extent.size().dimension( d ) / 2;
+
+				boxToView.apply( half, center );
+				boxToView.apply( new double[ 3 ], origin );
+
+				for ( int d = 0; d < 3; ++d )
+					shift[ d ] -= ( center[ d ] - origin[ d ] ) - half[ d ];
+			}
+
+			// the whole matrix: the calibration of a sheared view carries the leftover shear
+			for ( int d = 0; d < 3; ++d )
+				translation.set( calibration.get( d, 0 ) * shift[ 0 ] + calibration.get( d, 1 ) * shift[ 1 ] + calibration.get( d, 2 ) * shift[ 2 ], d, 3 );
+		}
+
+		return translation;
+	}
+
 	private static <AS extends AbstractSpimData<?> > void applyToSpimDataSingleTP(
 			AS data,
 			List< ? extends Group< ? extends BasicViewDescription< ? > > > viewDescriptions,
 			RegularTranslationParameters params,
 			TimePoint tp)
 	{
-		Dimensions size = data.getSequenceDescription().getViewDescriptions()
-				.get( viewDescriptions.get( 0 ).iterator().next() ).getViewSetup().getSize();
+		Dimensions size = gridSize( data.getSequenceDescription().getViewDescriptions()
+				.get( viewDescriptions.get( 0 ).iterator().next() ).getViewSetup() );
 		List< Translation3D > generateRegularGrid = RegularTranformHelpers.generateRegularGrid( params, size );
 
 		int i = 0;
@@ -338,11 +415,7 @@ public class RegularTranformHelpers
 					vr.updateModel();
 
 					// get translation and multiply shift with calibration
-					AffineTransform3D translation = new AffineTransform3D();
-					translation.set( generateRegularGrid.get( i ).copy().getRowPackedCopy());
-					translation.set( translation.get( 0, 3 ) * calibration.asAffine3D().get( 0, 0 ), 0, 3 );
-					translation.set( translation.get( 1, 3 ) * calibration.asAffine3D().get( 1, 1 ), 1, 3 );
-					translation.set( translation.get( 2, 3 ) * calibration.asAffine3D().get( 2, 2 ), 2, 3 );
+					AffineTransform3D translation = gridTranslation( generateRegularGrid.get( i ), calibration.asAffine3D(), vd.getViewSetup(), params.keepRotation );
 					vr.preconcatenateTransform( new ViewTransformAffine( "Translation to Regular Grid", translation ));
 
 					if (params.keepRotation)
