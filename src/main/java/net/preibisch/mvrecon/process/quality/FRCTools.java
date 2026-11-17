@@ -25,8 +25,10 @@ package net.preibisch.mvrecon.process.quality;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 
+import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.FinalDimensions;
@@ -45,6 +47,8 @@ import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
+import net.preibisch.mvrecon.process.fusion.blk.ViewRegion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -52,6 +56,40 @@ public class FRCTools
 {
 	/** the size of the blocks in which a fused quality image is computed (fuseRAIs) */
 	private static final int[] fusionBlockSize = new int[] { 32, 32, 32 };
+
+	/** the downsampling factors of an image at full resolution: the quality images are computed on those */
+	private static final double[] fullResolution = new double[] { 1, 1, 1 };
+
+	/**
+	 * Whether the quality (FRC) of views can be estimated. It cannot for sheared (stage-scanned) views yet: the FRC
+	 * ({@link #computeFRC}) compares squares of neighbouring planes of the image of a view as it is loaded. The image
+	 * of a sheared view is its canvas: it is padded with zeros, which a square near the slanted faces of the data
+	 * would read, and its planes are shifted against each other by the leftover of the shear (up to half a pixel per
+	 * plane, up to a pixel between the two planes that are compared and more for the relative FRC), which lowers
+	 * their correlation by an amount that depends on the shear of the view. What is missing: squares that lie in the
+	 * raw data of every plane they read, resampled through the leftover shear so that the planes show the same
+	 * lateral region.
+	 *
+	 * @param spimData - the dataset
+	 * @param viewIds - the views whose quality is to be estimated
+	 * @return null if the quality of these views can be estimated, otherwise the reason why it cannot
+	 */
+	public static String refusal( final AbstractSpimData< ? > spimData, final Collection< ? extends ViewId > viewIds )
+	{
+		final ArrayList< ViewId > sheared = new ArrayList<>();
+
+		for ( final ViewId viewId : viewIds )
+			if ( ShearedViews.isSheared( viewId, spimData.getSequenceDescription().getViewDescriptions() ) )
+				sheared.add( viewId );
+
+		if ( sheared.isEmpty() )
+			return null;
+
+		return "The image quality (FRC) cannot be estimated for sheared (stage-scanned) views yet: it compares neighbouring planes of the image of a view as "
+				+ "it is loaded, and the image of a sheared view is padded with zeros and its planes are shifted against each other by the leftover of the "
+				+ "shear. " + sheared.size() + " of the " + viewIds.size() + " selected views are sheared (the first one: " + Group.pvid( sheared.get( 0 ) )
+				+ "). Please select views that are not sheared.";
+	}
 
 	public static FRCRealRandomAccessible< FloatType > computeFRC(
 			final ViewId viewId,
@@ -73,12 +111,54 @@ public class FRCTools
 		return frc;
 	}
 
+	/**
+	 * Fuses images with transformations (the average with the blending of the fusion). Every image has data in its
+	 * whole interval; for images that were computed on views of a dataset use
+	 * {@link #fuseRAIs(AbstractSpimData, List, Collection, double, Interval, int)}.
+	 *
+	 * @param data - the images and their transformations to global coordinates
+	 * @param downsampling - the downsampling of the bounding box, {@code Double.NaN} for none
+	 * @param boundingBox - the bounding box in global coordinates
+	 * @param interpolation - 1==linear, 0==nearest neighbor
+	 * @return the fused image of the (downsampled) bounding box, with a min of 0, computed in blocks when it is accessed
+	 */
 	public static RandomAccessibleInterval< FloatType > fuseRAIs(
 			final Collection< Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > > data,
 			final double downsampling,
 			final Interval boundingBox,
 			final int interpolation )
 	{
+		return fuseRAIs( null, null, data, downsampling, boundingBox, interpolation );
+	}
+
+	/**
+	 * Fuses images that were computed on views of a dataset (the average with the blending of the fusion), e.g. the
+	 * quality images. An image is used, and has a weight, only where its view has data that may be used
+	 * ({@link BlkViews#region}): for an ordinary view in the whole image, for a sheared (stage-scanned) view, whose
+	 * image is padded with zeros, in its valid region. Note that this is about fusing: {@link #computeFRC} itself
+	 * measures on the image as it is opened and is not made for sheared views (the plugin refuses them).
+	 *
+	 * @param spimData - the dataset, or null if the images are not views of a dataset
+	 * @param viewIds - for every image (in the order of {@code data}) the view it was computed on: the image has the
+	 * 		interval of the image of that view at full resolution and its transformation is the one of the pixels of
+	 * 		that view; null if the images are not views of a dataset
+	 * @param data - the images and their transformations to global coordinates
+	 * @param downsampling - the downsampling of the bounding box, {@code Double.NaN} for none
+	 * @param boundingBox - the bounding box in global coordinates
+	 * @param interpolation - 1==linear, 0==nearest neighbor
+	 * @return the fused image of the (downsampled) bounding box, with a min of 0, computed in blocks when it is accessed
+	 */
+	public static RandomAccessibleInterval< FloatType > fuseRAIs(
+			final AbstractSpimData< ? > spimData,
+			final List< ? extends ViewId > viewIds,
+			final Collection< Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > > data,
+			final double downsampling,
+			final Interval boundingBox,
+			final int interpolation )
+	{
+		if ( spimData != null && viewIds != null && viewIds.size() != data.size() )
+			throw new IllegalArgumentException( "The number of views is not the number of images: " + viewIds.size() + " != " + data.size() );
+
 		final Interval bb;
 
 		if ( !Double.isNaN( downsampling ) )
@@ -97,6 +177,8 @@ public class FRCTools
 		final ArrayList< BlockSupplier< FloatType > > weights = new ArrayList<>();
 		final ArrayList< Interval > bounds = new ArrayList<>();
 
+		int i = 0;
+
 		for ( final Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > d : data )
 		{
 			AffineTransform3D model = d.getB();
@@ -107,9 +189,15 @@ public class FRCTools
 				TransformVirtual.scaleTransform( model, 1.0 / downsampling );
 			}
 
+			// where the image may be used: everywhere, or for an image of a view where the view has usable data
+			// (the image of a sheared view is padded with zeros)
+			final ViewRegion region = ( spimData == null || viewIds == null ) ?
+					ViewRegion.ofImage( d.getA(), model ) : BlkViews.region( spimData, viewIds.get( i ), fullResolution, d.getA(), model );
+			++i;
+
 			// 0 outside of the image as before; with an outside value an image that is computed when it is read (the
 			// quality images are) is only computed for the fused pixels inside of it
-			images.add( BlkViews.image( d.getA(), model, interpolation, Float.NEGATIVE_INFINITY, 0 ) );
+			images.add( BlkViews.image( d.getA(), model, interpolation, Float.NEGATIVE_INFINITY, 0, region ) );
 
 			final float[] blending = Util.getArrayFromValue( FusionTools.defaultBlendingRange, 3 );
 			final float[] border = Util.getArrayFromValue( FusionTools.defaultBlendingBorder, 3 );
@@ -118,8 +206,8 @@ public class FRCTools
 			
 			FusionTools.adjustBlending( getDimensions( d.getA() ), "", blending, border, model );
 
-			weights.add( BlkViews.blending( d.getA(), border, blending, model ) );
-			bounds.add( BlkViews.bounds( d.getA(), border, model ) );
+			weights.add( BlkViews.blending( region, border, blending ) );
+			bounds.add( BlkViews.bounds( region, border ) );
 		}
 
 		// the fused image of the bounding box (min is 0), computed in blocks when it is accessed

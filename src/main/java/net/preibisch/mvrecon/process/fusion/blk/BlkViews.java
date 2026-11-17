@@ -26,11 +26,14 @@ import static net.imglib2.algorithm.blocks.transform.Transform.Interpolation.NEA
 import static net.imglib2.algorithm.blocks.transform.Transform.Interpolation.NLINEAR;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.sequence.ViewId;
+import net.imglib2.AbstractInterval;
 import net.imglib2.FinalInterval;
 import net.imglib2.FinalRealInterval;
 import net.imglib2.Interval;
@@ -52,6 +55,7 @@ import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Cast;
 import net.imglib2.util.Intervals;
+import net.imglib2.util.Util;
 import net.imglib2.view.Views;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
@@ -80,9 +84,53 @@ import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
  * otherwise the min plane); the old virtual fusion counted both as outside. The blending weight is 0
  * on both planes. A dimension of size 1 (the z of a 2-dimensional image) is inside at its one pixel
  * plane and for less than a pixel beyond it.
+ * <p>
+ * <b>Views whose image is not all data.</b> The image of a sheared (stage-scanned) view is padded with zeros, and
+ * near the slanted faces of its data the interpolation would mix data and padding: where such a view may be used
+ * is not the interval of its image. {@link #region(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D)}
+ * gives, for any view of a dataset, the {@link ViewRegion} that holds its usable data (for an ordinary view the
+ * interval of its image), and the methods that take a region instead of an interval
+ * ({@link #mask(ViewRegion, float[])}, {@link #blending(ViewRegion, float[], float[])},
+ * {@link #bounds(ViewRegion, float[])},
+ * {@link #image(RandomAccessibleInterval, AffineTransform3D, int, float, float, ViewRegion)}) take inside and
+ * outside from it: the padding is never inside and never has a weight. Code that handles the views of a dataset
+ * uses these and then needs to know nothing about the kind of a view. For an ordinary view they return exactly
+ * what the methods with an interval return.
  */
 public class BlkViews
 {
+	/**
+	 * Where a view of a dataset has data that may be used, in an image of it: the region to ask
+	 * {@link #mask(ViewRegion, float[])}, {@link #blending(ViewRegion, float[], float[])},
+	 * {@link #bounds(ViewRegion, float[])} and
+	 * {@link #image(RandomAccessibleInterval, AffineTransform3D, int, float, float, ViewRegion)} with. See
+	 * {@link ViewRegion#of(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D)}.
+	 *
+	 * @param data
+	 * 		the dataset
+	 * @param viewId
+	 * 		the view
+	 * @param factors
+	 * 		the downsampling factors (fx, fy, fz) of the pyramid level the image was opened at, as
+	 * 		{@code DownsampleTools.openDownsampled} reports them; (1, 1, 1) for the image at full resolution
+	 * @param image
+	 * 		the interval of the opened image (or of an image computed on its pixel grid), min does not need to be 0
+	 * @param imageToTarget
+	 * 		from the pixel coordinates of the opened image to the target coordinates (copied)
+	 *
+	 * @return the region of the view: the interval of its image for an ordinary view, the valid raw box of the
+	 * 		opened level for a sheared view
+	 */
+	public static ViewRegion region(
+			final AbstractSpimData< ? > data,
+			final ViewId viewId,
+			final double[] factors,
+			final Interval image,
+			final AffineTransform3D imageToTarget )
+	{
+		return ViewRegion.of( data, viewId, factors, image, imageToTarget );
+	}
+
 	/**
 	 * The transformed image as the fusion uses it: interpolated from the image, which continues
 	 * with its border pixels outside of its interval. It has a value everywhere and does not tell
@@ -174,7 +222,60 @@ public class BlkViews
 			final float minValue,
 			final float outsideValue )
 	{
-		final BlockSupplier< UnsignedByteType > mask = mask( img, null, transform );
+		return insideOutside( img, transform, interpolation, minValue, outsideValue, mask( img, null, transform ) );
+	}
+
+	/**
+	 * The transformed image of a view that tells where it has data, as
+	 * {@link #image(RandomAccessibleInterval, AffineTransform3D, int, float, float)}, with inside and outside
+	 * taken from the region of the view instead of the interval of the image: inside the region (see
+	 * {@link #mask(ViewRegion, float[])}, with a border of 0) the interpolated value, which is at least
+	 * {@code minValue}, everywhere else exactly {@code outsideValue}. For a sheared view the padding of its image
+	 * is outside, and so is every target pixel whose interpolation would read padding; for an ordinary view the
+	 * result is the one of the method without a region.
+	 *
+	 * @param img
+	 * 		the image of the view as it was opened (the image the region was made for), 3-dimensional, any
+	 * 		{@code RealType}, min does not need to be 0
+	 * @param transform
+	 * 		from the pixel coordinates of {@code img} to the target coordinates (copied)
+	 * @param interpolation
+	 * 		1==linear, 0==nearest neighbor (as for {@link BlkAffineFusion})
+	 * @param minValue
+	 * 		the smallest value inside the region, smaller interpolated values are raised to it;
+	 * 		{@code Float.NEGATIVE_INFINITY} (or {@code Float.NaN}) for no minimal value
+	 * @param outsideValue
+	 * 		the value outside the region
+	 * @param region
+	 * 		where the view has data that may be used, see {@link #region}
+	 * @param <T>
+	 * 		type of the image
+	 *
+	 * @return the transformed image in target coordinates
+	 */
+	public static < T extends RealType< T > > BlockSupplier< FloatType > image(
+			final RandomAccessibleInterval< T > img,
+			final AffineTransform3D transform,
+			final int interpolation,
+			final float minValue,
+			final float outsideValue,
+			final ViewRegion region )
+	{
+		return insideOutside( img, transform, interpolation, minValue, outsideValue, mask( region, null ) );
+	}
+
+	/**
+	 * @return the transformed image: inside the mask the interpolated value, at least {@code minValue}, outside
+	 *         of it {@code outsideValue}
+	 */
+	private static < T extends RealType< T > > BlockSupplier< FloatType > insideOutside(
+			final RandomAccessibleInterval< T > img,
+			final AffineTransform3D transform,
+			final int interpolation,
+			final float minValue,
+			final float outsideValue,
+			final BlockSupplier< UnsignedByteType > mask )
+	{
 		final BlockSupplier< FloatType > blocks = ( img.getType() instanceof NativeType ) ? storedBlocks( Cast.unchecked( img ) ) : null;
 
 		if ( blocks != null )
@@ -219,6 +320,39 @@ public class BlkViews
 	}
 
 	/**
+	 * The blending weight of a view, as {@link #blending(Interval, float[], float[], AffineTransform3D)}, evaluated
+	 * on the region of the view instead of the interval of its image: 0 for the outermost {@code border} pixels of
+	 * the region and outside of it, then rising to 1 over {@code range} pixels. For a sheared view the ramp starts
+	 * at the faces of its valid region and the padding of its image never has a weight: a negative border is taken
+	 * as 0 on a sheared axis ({@link ViewRegion#border(float[])}, beyond the valid region lies padding), on the
+	 * other axes it lets the weight reach beyond the data as for any view. Where the region is restricted by a mask
+	 * ({@link ViewRegion#restrictedTo}) and that mask is 0, the weight is 0. For an ordinary view the result is the
+	 * one of the method with the interval of its image.
+	 * <p>
+	 * Border and range are in pixels of the opened image; {@code FusionTools.adjustBlending} converts values meant
+	 * in target pixels (for a sheared view too from the transformation of its image).
+	 *
+	 * @param region
+	 * 		where the view has data that may be used, see {@link #region}
+	 * @param border
+	 * 		pixels at the border of the region without weight, per dimension; can be negative (not changed)
+	 * @param range
+	 * 		length of the ramp in pixels, per dimension
+	 *
+	 * @return the blending weight in target coordinates
+	 */
+	public static BlockSupplier< FloatType > blending(
+			final ViewRegion region,
+			final float[] border,
+			final float[] range )
+	{
+		if ( region.isEmpty() )
+			return new Zeros();
+
+		return restricted( Blending.create( region.box(), region.border( border ), range, region.transform() ), region );
+	}
+
+	/**
 	 * The mask of a transformed image: 1 inside the image, 0 for its outermost {@code border} pixels
 	 * and outside of it. This is the mask the fusion uses, see the class description for the pixels
 	 * exactly at the bounds of the image.
@@ -238,6 +372,41 @@ public class BlkViews
 			final AffineTransform3D transform )
 	{
 		return Masking.create( interval, border == null ? new float[ interval.numDimensions() ] : border, transform );
+	}
+
+	/**
+	 * The mask of a view, as {@link #mask(Interval, float[], AffineTransform3D)}, evaluated on the region of the
+	 * view instead of the interval of its image: 1 inside the region, 0 for its outermost {@code border} pixels and
+	 * outside of it. For a sheared view it is 1 only where the view may be used: in the valid region of the opened
+	 * level, never in the padding of its image and never where the interpolation would read padding (a negative
+	 * border is taken as 0 on a sheared axis, {@link ViewRegion#border(float[])}). Where the region is restricted
+	 * by a mask ({@link ViewRegion#restrictedTo}) and that mask is 0, this mask is 0. For an ordinary view the
+	 * result is the one of the method with the interval of its image.
+	 *
+	 * @param region
+	 * 		where the view has data that may be used, see {@link #region}
+	 * @param border
+	 * 		pixels at the border of the region that are masked out, per dimension; {@code null} for none (not changed)
+	 *
+	 * @return the mask (0 or 1) in target coordinates
+	 */
+	public static BlockSupplier< UnsignedByteType > mask(
+			final ViewRegion region,
+			final float[] border )
+	{
+		if ( region.isEmpty() )
+			return new NoData<>( new UnsignedByteType() );
+
+		return restricted( Masking.create( region.box(), region.border( border == null ? new float[ region.box().numDimensions() ] : border ), region.transform() ), region );
+	}
+
+	/**
+	 * A mask or a weight of a view, set to 0 where the mask of its region ({@link ViewRegion#restrictedTo}) is 0.
+	 * Mask and blending weight go through here, and the image that tells where it has data follows the mask.
+	 */
+	private static < T extends NativeType< T > > BlockSupplier< T > restricted( final BlockSupplier< T > blocks, final ViewRegion region )
+	{
+		return region.mask() == null ? blocks : Restricted.of( blocks, region.mask() );
 	}
 
 	/**
@@ -274,6 +443,56 @@ public class BlkViews
 		return Intervals.expand(
 				Intervals.smallestContainingInterval( transform.estimateBounds( new FinalRealInterval( min, max ) ) ),
 				LazyFusionTools.defaultAffineExpansion );
+	}
+
+	/**
+	 * The bounding box of a view in target coordinates, as {@link #bounds(Interval, float[], AffineTransform3D)},
+	 * of the region of the view instead of the interval of its image: outside of it the mask and the blending
+	 * weight of the region are 0 (and its image is outside). The data of a sheared view is a parallelepiped that
+	 * fills little of its bounding box; the bounds of such a region remember it, and the combiners
+	 * ({@link #weightedAverage}, {@link #sum}) leave the view out of the blocks that do not reach its data. For an
+	 * ordinary view the result is the one of the method with the interval of its image.
+	 *
+	 * @param region
+	 * 		where the view has data that may be used, see {@link #region}
+	 * @param border
+	 * 		the border of the blending weight if it is negative in any dimension (the weight then reaches beyond
+	 * 		the region), otherwise it can be {@code null} (not changed)
+	 *
+	 * @return the bounding box in target coordinates; for a region without data a box that no block reaches
+	 */
+	public static Interval bounds(
+			final ViewRegion region,
+			final float[] border )
+	{
+		if ( region.isEmpty() )
+			return nowhere;
+
+		final float[] applied = border == null ? null : region.border( border );
+		final Interval bounds = bounds( region.box(), applied, region.transform() );
+
+		if ( region.isImage() )
+			return bounds;
+
+		// the box of the region with the reach of a negative border and a pixel of margin, as a parallelepiped
+		final double[] min = region.box().minAsDoubleArray();
+		final double[] max = region.box().maxAsDoubleArray();
+
+		for ( int d = 0; d < min.length; ++d )
+		{
+			final double reach = 1 + ( applied != null && applied[ d ] < 0 ? -applied[ d ] : 0 );
+
+			min[ d ] -= reach;
+			max[ d ] += reach;
+		}
+
+		final double[][] corners = LazyFusionTools.boxCorners( min, max );
+		final AffineTransform3D transform = region.transform();
+
+		for ( final double[] corner : corners )
+			transform.apply( corner, corner );
+
+		return new ExtentBounds( bounds, corners );
 	}
 
 	/**
@@ -417,19 +636,99 @@ public class BlkViews
 		final List< ViewId > ids = new ArrayList<>( numViews );
 		final Map< ViewId, Interval > viewBounds = new HashMap<>();
 
+		// the views whose data does not fill their bounds (sheared views) are asked only where their data reaches
+		Map< ViewId, double[][] > viewExtents = null;
+
 		for ( int i = 0; i < numViews; ++i )
 		{
 			final ViewId id = new ViewId( 0, i );
 			ids.add( id );
 			viewBounds.put( id, bounds == null ? everywhere : bounds.get( i ) );
+
+			if ( bounds != null && bounds.get( i ) instanceof ExtentBounds )
+			{
+				if ( viewExtents == null )
+					viewExtents = new HashMap<>();
+
+				viewExtents.put( id, ( ( ExtentBounds ) bounds.get( i ) ).corners );
+			}
 		}
 
-		return new Overlap( ids, viewBounds, 0, 3 );
+		return viewExtents == null ? new Overlap( ids, viewBounds, 0, 3 ) : new Overlap( ids, viewBounds, 0, 3, viewExtents );
 	}
 
 	private static final Interval everywhere = new FinalInterval(
 			new long[] { Long.MIN_VALUE / 2, Long.MIN_VALUE / 2, Long.MIN_VALUE / 2 },
 			new long[] { Long.MAX_VALUE / 2, Long.MAX_VALUE / 2, Long.MAX_VALUE / 2 } );
+
+	/** the bounds of a view without data: one pixel that no block of an image reaches */
+	private static final Interval nowhere = new FinalInterval(
+			new long[] { Long.MAX_VALUE / 2, Long.MAX_VALUE / 2, Long.MAX_VALUE / 2 },
+			new long[] { Long.MAX_VALUE / 2, Long.MAX_VALUE / 2, Long.MAX_VALUE / 2 } );
+
+	/**
+	 * The bounds of a view whose data does not fill them: the bounding box, and the 8 corners of the
+	 * parallelepiped that holds the data (in the order of {@code LazyFusionTools.boxCorners}), outside of which
+	 * the view is 0 as well.
+	 */
+	private static class ExtentBounds extends AbstractInterval
+	{
+		final double[][] corners;
+
+		ExtentBounds( final Interval bounds, final double[][] corners )
+		{
+			super( bounds );
+			this.corners = corners;
+		}
+	}
+
+	/**
+	 * A mask or a weight of a view without data: 0 everywhere.
+	 */
+	private static class NoData< T extends NativeType< T > > implements BlockSupplier< T >
+	{
+		private final T type;
+
+		NoData( final T type )
+		{
+			this.type = type;
+		}
+
+		@Override
+		public void copy( final Interval interval, final Object dest )
+		{
+			final int len = Util.safeInt( Intervals.numElements( interval ) );
+
+			if ( dest instanceof float[] )
+				Arrays.fill( ( float[] ) dest, 0, len, 0 );
+			else
+				Arrays.fill( ( byte[] ) dest, 0, len, ( byte ) 0 );
+		}
+
+		@Override
+		public BlockSupplier< T > threadSafe()
+		{
+			return this;
+		}
+
+		@Override
+		public BlockSupplier< T > independentCopy()
+		{
+			return this;
+		}
+
+		@Override
+		public int numDimensions()
+		{
+			return 3;
+		}
+
+		@Override
+		public T getType()
+		{
+			return type;
+		}
+	}
 
 	/**
 	 * A {@code BlockSupplier} seen from another origin: block {@code interval} of this is block

@@ -115,17 +115,22 @@ public class PSF_View implements PlugIn
 			IOFunctions.println( "Displaying PSFs of " + viewIds.size() + " views." );
 		}
 
-		if ( choice == 0 )
+		if ( choice == 0 || choice == 2 )
 		{
-			FusionTools.getImagePlusInstance( PSF_Average.averagePSF( spimData, viewIds ), false, "Averaged PSF", 0, 1, DisplayImage.service ).show();
+			// PSFs in the pixel coordinates of their views can only be averaged for views with the same shear (it is logged if not)
+			final Img< FloatType > averagePSF = PSF_Average.averagePSF( spimData, viewIds );
+
+			if ( averagePSF == null )
+				return false;
+
+			if ( choice == 0 )
+				FusionTools.getImagePlusInstance( averagePSF, false, "Averaged PSF", 0, 1, DisplayImage.service ).show();
+			else
+				FusionTools.getImagePlusInstance( PSFCombination.computeMaxProjectionPSF( averagePSF ), false, "Maximum Projection of averaged PSF", 0, 1, DisplayImage.service ).show();
 		}
 		else if ( choice == 1 )
 		{
 			FusionTools.getImagePlusInstance( averageTransformedPSF( spimData, viewIds ), false, "Averaged transformed PSF", 0, 1, DisplayImage.service ).show();
-		}
-		else if ( choice == 2 )
-		{
-			FusionTools.getImagePlusInstance( PSFCombination.computeMaxProjectionPSF( PSF_Average.averagePSF( spimData, viewIds ) ), false, "Maximum Projection of averaged PSF", 0, 1, DisplayImage.service ).show();
 		}
 		else if ( choice == 3 )
 		{

@@ -71,10 +71,11 @@ import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointFilter;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.DisplayFusedImagesPopup;
-import net.preibisch.mvrecon.process.boundingbox.BoundingBoxTools;
+import net.preibisch.mvrecon.process.boundingbox.BoundingBoxMaximal;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.export.DisplayImage;
@@ -1112,7 +1113,7 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 		final ImgLoader imgLoader = spimData.getSequenceDescription().getImgLoader();
 		final Map< ViewId, ViewDescription > viewDescriptions = spimData.getSequenceDescription().getViewDescriptions();
 
-		BoundingBox bb = BoundingBoxTools.maximalBoundingBox( group.getViews(), dimensions, registrations, "max bounding box" );
+		BoundingBox bb = maximalBoundingBox( group.getViews(), dimensions, registrations, "max bounding box" );
 		long megabytes = Math.round( ( FusionTools.numPixels( bb, ds ) * 4) / (1024.0*1024.0) );
 		IOFunctions.println( "Effective boundingbox: " + Util.printInterval( TransformVirtual.scaleBoundingBox( bb, 1.0 / ds ) ) + " estimated size=" + megabytes + " MB" );
 
@@ -1177,8 +1178,41 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 	}
 
 	/**
+	 * The bounding box around the views of a group for the interactive preview: the box around their extents
+	 * ({@link ViewExtent}) under the given transformations. The extent of an ordinary view is the box of its image
+	 * (the result then is {@code BoundingBoxTools.maximalBoundingBox} of the sizes of the views); the extent of a
+	 * sheared view is its raw stack as the integer shear places it in its image, not the image itself, which is
+	 * padded with zeros: the preview shows, and its range in z refers to, where the views have data.
+	 *
+	 * @param views - the views of the group
+	 * @param dimensions - the sizes of the images of the views
+	 * @param registrations - the transformations of the views to the coordinates of the bounding box
+	 * @param title - the name of the bounding box
+	 * @return the bounding box around the views
+	 */
+	protected static BoundingBox maximalBoundingBox(
+			final Collection< ? extends ViewDescription > views,
+			final Map< ViewId, Dimensions > dimensions,
+			final Map< ViewId, AffineTransform3D > registrations,
+			final String title )
+	{
+		final HashMap< ViewId, ViewExtent > extents = new HashMap<>();
+
+		for ( final ViewDescription view : views )
+			extents.put( view, ViewExtent.of( view.getViewSetup(), dimensions.get( view ) ) );
+
+		final double[] min = new double[ 3 ];
+		final double[] max = new double[ 3 ];
+
+		BoundingBoxMaximal.computeMaxBoundingBox( new ArrayList< ViewId >( views ), extents, registrations, min, max );
+
+		return new BoundingBox( title, BoundingBoxMaximal.approximateLowerBound( min ), BoundingBoxMaximal.approximateUpperBound( max ) );
+	}
+
+	/**
 	 * Fuses the views of a group for the interactive preview: the average of the views with blending, interpolated as
-	 * "Display fused" does it. 2d images are fused in the plane z = 0 (FusionTools.adjustFor2d).
+	 * "Display fused" does it. 2d images are fused in the plane z = 0 (FusionTools.adjustFor2d). Sheared views are
+	 * fused from their valid regions (the block-based fusion knows them), the padding of their images is no data.
 	 *
 	 * @param imgLoader - opens the views
 	 * @param registrations - the transformations of the views to the (downsampled) fused image (modified for 2d images)
@@ -1197,7 +1231,8 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 		final Interval bb = FusionTools.adjustFor2d( views, viewDescriptions, registrations, boundingBox );
 
 		// no view touches the bounding box (e.g. a part in z between the views): an empty image (the block-based fusion needs a view)
-		if ( LazyFusionTools.overlappingViewIds( bb, views, registrations, LazyFusionTools.assembleDimensions( views, viewDescriptions ), LazyFusionTools.defaultAffineExpansion ).isEmpty() )
+		// (a view touches it where its extent is: the image of an ordinary view, the raw stack inside the padded image of a sheared one)
+		if ( LazyFusionTools.viewIdsWithData( bb, views, registrations, viewDescriptions, LazyFusionTools.defaultAffineExpansion ).isEmpty() )
 			return Views.interval( ConstantUtils.constantRandomAccessible( new FloatType(), bb.numDimensions() ), new FinalInterval( bb.dimensionsAsLongArray() ) );
 
 		final int[] blockSize = new int[] { DisplayImage.defaultBlocksizePrecomputeX, DisplayImage.defaultBlocksizePrecomputeY, DisplayImage.defaultBlocksizePrecomputeZ };

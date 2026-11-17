@@ -27,8 +27,11 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.concurrent.Callable;
 
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
+import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Cursor;
+import net.imglib2.FinalInterval;
 import net.imglib2.IterableInterval;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
@@ -45,12 +48,20 @@ import net.imglib2.interpolation.randomaccess.NLinearInterpolatorFactory;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.NativeType;
 import net.imglib2.type.numeric.RealType;
+import net.imglib2.util.Intervals;
+import net.imglib2.util.Util;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.Threads;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxReorientation;
+import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BlockValidity.Validity;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
 public class PSFExtraction< T extends RealType< T > & NativeType< T > >
 {
@@ -141,7 +152,7 @@ public class PSFExtraction< T extends RealType< T > & NativeType< T > >
 	{
 		this(
 				(RandomAccessibleInterval)data.getSequenceDescription().getImgLoader().getSetupImgLoader( viewId.getViewSetupId() ).getImage( viewId.getTimePointId() ),
-				getPoints( data, viewId, label, useCorresponding ),
+				usablePoints( data, viewId, getPoints( data, viewId, label, useCorresponding ), size ),
 				type,
 				size,
 				multithreaded );
@@ -170,6 +181,113 @@ public class PSFExtraction< T extends RealType< T > & NativeType< T > >
 		IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): Found " + points.size() + " locations for PSF extraction" );
 	
 		return points;
+	}
+
+	/**
+	 * The locations of a view at which a PSF of a given size can be extracted from the image of the view at full
+	 * resolution: all of them, unless the image of the view is not all data. The image of a sheared (stage-scanned)
+	 * view is its canvas, the raw stack with every plane shifted by a whole number of pixels and padded with zeros,
+	 * and the planes of the stack do not continue periodically. A location whose neighbourhood of the size of the
+	 * PSF (the pixels the extraction interpolates) reaches into the padding or beyond the image would add zeros to
+	 * one side of the PSF; it is left out, which is logged. For any other view the locations are returned as they
+	 * are, the extraction is unchanged.
+	 * <p>
+	 * A PSF that is extracted from the image of a sheared view is, like its interest points, in the pixel
+	 * coordinates of that image (the canvas): a point appears sheared in it by the leftover of the shear (below half
+	 * a pixel per plane), which the registration of the view, the "calibration", takes out again. So it is
+	 * transformed with the model of the view like any other PSF ({@link #getTransformedNormalizedPSF}), and it may
+	 * be assigned to views with the same shear only.
+	 *
+	 * @param data - the dataset
+	 * @param viewId - the view
+	 * @param points - locations in the pixel coordinates of the image of the view at full resolution (not changed)
+	 * @param size - the size of the PSF in pixels of that image
+	 * @return the locations whose neighbourhood holds data of the view only (a new list)
+	 */
+	public static ArrayList< RealLocalizable > usablePoints(
+			final SpimData2 data,
+			final ViewId viewId,
+			final Collection< ? extends RealLocalizable > points,
+			final long[] size )
+	{
+		final ArrayList< RealLocalizable > usable = new ArrayList<>();
+		final ViewDescription vd = data.getSequenceDescription().getViewDescription( viewId );
+
+		// the image of any other view is all data (and is not opened here)
+		if ( !Shear.isSheared( vd.getViewSetup() ) )
+		{
+			usable.addAll( points );
+			return usable;
+		}
+
+		// where the image of the view at full resolution, which a sheared view opens lazily, holds data
+		final ValidRegion valid = ValidRegion.of( vd, DownsampleTools.openAndDownsampleDetailed( data.getSequenceDescription().getImgLoader(), viewId, new long[] { 1, 1, 1 }, true ) );
+
+		if ( valid.isEverything() )
+		{
+			usable.addAll( points );
+			return usable;
+		}
+
+		final int n = size.length;
+		final long[] min = new long[ n ];
+		final long[] max = new long[ n ];
+
+		for ( final RealLocalizable point : points )
+		{
+			// the pixels the extraction interpolates: the PSF pixel i is read at the position i - size / 2 + location
+			for ( int d = 0; d < n; ++d )
+			{
+				min[ d ] = ( long ) Math.floor( point.getDoublePosition( d ) - size[ d ] / 2 );
+				max[ d ] = ( long ) Math.ceil( point.getDoublePosition( d ) + size[ d ] - 1 - size[ d ] / 2 );
+			}
+
+			final FinalInterval neighbourhood = new FinalInterval( min, max );
+
+			if ( Intervals.contains( valid.interval(), neighbourhood ) && valid.validity( neighbourhood ) == Validity.ALL_VALID )
+				usable.add( point );
+		}
+
+		if ( usable.size() < points.size() )
+			IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): " + ( points.size() - usable.size() ) + " of " + points.size() + " locations are not used for the PSF of " +
+					Group.pvid( viewId ) + ": the view is sheared, and their neighbourhood of " + Util.printCoordinates( size ) + " px reaches into the padding of its image." );
+
+		return usable;
+	}
+
+	/**
+	 * The shear of the pixel frame of the PSFs of a view. A PSF is in the pixel coordinates of the image of its view
+	 * (and is transformed with the model of that view). The image of a sheared view, the canvas, lacks the leftover of
+	 * the shear: a point appears sheared in it by the negative of the leftover, which the model of the view takes out
+	 * again; in the image of any other view it appears as it is.
+	 *
+	 * @param setup - the view setup of a view
+	 * @return the leftover shear (x, y) of the image of the view at full resolution in pixels per plane, (0, 0) for
+	 * 		a view that is not sheared
+	 */
+	public static double[] pixelFrameShear( final BasicViewSetup setup )
+	{
+		final ShearGeometry geometry = ShearGeometry.of( setup );
+
+		return geometry == null ? new double[ 2 ] : geometry.leftover();
+	}
+
+	/**
+	 * Whether the PSF of one view can be used for another view, as far as shear is concerned: only if the images of
+	 * both show a point with the same shear ({@link #pixelFrameShear}), i.e. both views are not sheared or have the
+	 * same leftover. Otherwise the model of the other view would shear the PSF by the difference of the leftovers
+	 * (up to a pixel per plane).
+	 *
+	 * @param a - the view setup of the view the PSF belongs to
+	 * @param b - the view setup of the view it is to be used for
+	 * @return whether the two views have the same pixel frame for a PSF
+	 */
+	public static boolean samePixelFrame( final BasicViewSetup a, final BasicViewSetup b )
+	{
+		final double[] sa = pixelFrameShear( a );
+		final double[] sb = pixelFrameShear( b );
+
+		return Math.abs( sa[ 0 ] - sb[ 0 ] ) < 1e-6 && Math.abs( sa[ 1 ] - sb[ 1 ] ) < 1e-6;
 	}
 
 	public boolean hadDetections() { return hadDetections; }

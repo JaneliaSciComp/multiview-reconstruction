@@ -141,6 +141,8 @@ public class BlkThinPlateSplineFusion
 			final T type,
 			final int[] blockSize )
 	{
+		refuseShearedViews( viewIds, viewDescriptions );
+
 		final Map< ViewId, Dimensions > viewDimensions = LazyFusionTools.assembleDimensions( viewIds, viewDescriptions );
 		final double[] spacing = defaultDisplacementFieldSpacing;
 
@@ -214,6 +216,8 @@ public class BlkThinPlateSplineFusion
 			final T type,
 			final int[] blockSize )
 	{
+		refuseShearedViews( viewIds, viewDescriptions );
+
 		final Map< ViewId, Dimensions > viewDimensions = LazyFusionTools.assembleDimensions( viewIds, viewDescriptions );
 		final Interpolation interpolation = ( interpolationMethod == 1 ) ? NLINEAR : NEARESTNEIGHBOR;
 
@@ -320,6 +324,23 @@ public class BlkThinPlateSplineFusion
 		}
 
 		return convertToOutputType( floatBlocks, converter, type ).tile( blockSize );
+	}
+
+	/**
+	 * The masks and weights of this fusion are evaluated on the images of the views as they are loaded. The image of
+	 * a sheared (stage-scanned) view is padded with zeros, which would be fused as data (the affine fusion asks the
+	 * valid region of such a view, see {@link ShearedViews}); sheared views cannot be split either, so they do not
+	 * get here in the normal workflow.
+	 *
+	 * @throws IllegalArgumentException if one of the views is sheared
+	 */
+	private static void refuseShearedViews(
+			final Collection< ? extends ViewId > viewIds,
+			final Map< ViewId, ? extends BasicViewDescription< ? > > viewDescriptions )
+	{
+		if ( ShearedViews.anySheared( viewIds, viewDescriptions ) )
+			throw new IllegalArgumentException( "The thin-plate-spline fusion is not available for sheared views yet: its masks and weights are computed from the images as "
+					+ "they are loaded, and those of sheared views are padded with zeros." );
 	}
 
 	/**

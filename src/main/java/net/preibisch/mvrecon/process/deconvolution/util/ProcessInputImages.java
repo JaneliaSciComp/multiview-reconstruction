@@ -52,7 +52,7 @@ import net.preibisch.mvrecon.process.deconvolution.MultiViewDeconvolution;
 import net.preibisch.mvrecon.process.deconvolution.normalization.NormalizingRandomAccessibleInterval;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
-import net.preibisch.mvrecon.process.fusion.intensity.IntensityCorrection;
+import net.preibisch.mvrecon.process.fusion.blk.ViewRegion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
@@ -74,6 +74,16 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * unnormalized weight, at most 1, divided by the sum of these over all virtual views where that sum exceeds 1;</li>
  * </ul>
  * and the (downsampled) registration of every view, which the PSFs are transformed with.
+ * <p>
+ * <b>Where a view has data</b> is asked from its region ({@link BlkViews#region}, {@link ViewRegion}), not from the
+ * interval of its image. For an ordinary view that is its image. The image of a sheared (stage-scanned) view is
+ * padded with zeros; such a view has data, and a weight, only in the valid region of the pyramid level it is opened
+ * at (the raw stack without a border of the integer shear on the sheared axis, so that no padding is interpolated):
+ * its image is exactly {@link MultiViewDeconvolution#outsideValueImg} in the padding and next to the slanted faces
+ * of its data, and on a sheared axis its weights start at the faces of the valid region also for a negative border
+ * (beyond them lies padding, not image data). The registration of a sheared view maps the pixels of its image (the
+ * canvas) and carries the leftover shear, so a PSF that was extracted from that image is transformed with it like
+ * the PSF of any other view.
  * <p>
  * <b>How images and weights are held</b> (the choices of the dialog, {@link FusionTools.ImgDataType}). They are
  * computed in blocks of {@link MultiViewDeconvolution#cellDim} pixels when they are accessed:
@@ -435,9 +445,6 @@ public class ProcessInputImages< V extends ViewId >
 				final double[] ds = new double[ 3 ];
 				RandomAccessibleInterval inputImg = DownsampleTools.openDownsampled( imgloader, viewId, model, ds );
 
-				if ( intensityAdjustments != null && intensityAdjustments.containsKey( viewId ) )
-					inputImg = IntensityCorrection.correct( inputImg, intensityAdjustments.get( viewId ) );
-
 				System.out.println( "Used downsampling: " + Util.printCoordinates( ds ) );
 
 				// from the pixels of the opened image to the bounding box, whose min is 0 for the deconvolution
@@ -445,7 +452,14 @@ public class ProcessInputImages< V extends ViewId >
 				transform.setTranslation( -bb.min( 0 ), -bb.min( 1 ), -bb.min( 2 ) );
 				transform.concatenate( model );
 
-				images.add( BlkViews.image( inputImg, transform, 1, MultiViewDeconvolution.minValueImg, MultiViewDeconvolution.outsideValueImg ) );
+				// where the view has data that may be used: its image, or for a sheared view (whose image is padded
+				// with zeros) the valid region of the opened level. Image, weights and bounds are taken from it.
+				final ViewRegion region = BlkViews.region( spimData, viewId, ds, inputImg, transform );
+
+				if ( intensityAdjustments != null && intensityAdjustments.containsKey( viewId ) )
+					inputImg = region.correctIntensities( inputImg, intensityAdjustments.get( viewId ) );
+
+				images.add( BlkViews.image( inputImg, transform, 1, MultiViewDeconvolution.minValueImg, MultiViewDeconvolution.outsideValueImg, region ) );
 
 				if ( blendingRangeFusion != null && blendingBorderFusion != null )
 				{
@@ -457,14 +471,14 @@ public class ProcessInputImages< V extends ViewId >
 					// adjust both for z-scaling (anisotropy), downsampling, and registrations itself
 					FusionTools.adjustBlending( spimData.getSequenceDescription().getViewDescriptions().get( viewId ), rangeFusion, borderFusion, model );
 
-					weightsFusion.add( BlkViews.blending( inputImg, borderFusion, rangeFusion, transform ) );
-					boundsFusion.add( BlkViews.bounds( inputImg, borderFusion, transform ) );
+					weightsFusion.add( BlkViews.blending( region, borderFusion, rangeFusion ) );
+					boundsFusion.add( BlkViews.bounds( region, borderFusion ) );
 				}
 				else
 				{
 					// the average of the views that have data
-					weightsFusion.add( BlkViews.mask( inputImg, null, transform ).andThen( Convert.convert( new FloatType() ) ) );
-					boundsFusion.add( BlkViews.bounds( inputImg, null, transform ) );
+					weightsFusion.add( BlkViews.mask( region, null ).andThen( Convert.convert( new FloatType() ) ) );
+					boundsFusion.add( BlkViews.bounds( region, null ) );
 				}
 
 				if ( blendingRangeDecon != null && blendingBorderDecon != null )
@@ -477,8 +491,9 @@ public class ProcessInputImages< V extends ViewId >
 					// adjust both for z-scaling (anisotropy), downsampling, and registrations itself
 					FusionTools.adjustBlending( spimData.getSequenceDescription().getViewDescriptions().get( viewId ), rangeDecon, borderDecon, model );
 
-					weightsDecon.add( BlkViews.blending( inputImg, borderDecon, rangeDecon, transform ) );
-					boundsDecon.add( BlkViews.bounds( inputImg, borderDecon, transform ) );
+					// (a sheared view has no weight beyond its valid region on a sheared axis: there lies padding)
+					weightsDecon.add( BlkViews.blending( region, borderDecon, rangeDecon ) );
+					boundsDecon.add( BlkViews.bounds( region, borderDecon ) );
 				}
 			}
 

@@ -160,6 +160,26 @@ public class PSF_Average implements PlugIn
 			return null;
 		}
 
+		// PSFs are averaged in the pixel coordinates of their views: those have to show a point the same way
+		ViewId first = null;
+
+		for ( final ViewId viewId : viewIds )
+		{
+			if ( !psfs.containsKey( viewId ) )
+				continue;
+
+			if ( first == null )
+				first = viewId;
+			else if ( !PSFExtraction.samePixelFrame(
+					spimData.getSequenceDescription().getViewDescription( first ).getViewSetup(),
+					spimData.getSequenceDescription().getViewDescription( viewId ).getViewSetup() ) )
+			{
+				IOFunctions.println( "The PSFs of " + Group.pvid( first ) + " and " + Group.pvid( viewId ) + " cannot be averaged: the two views do not have the same shear "
+						+ "(a PSF of a sheared view is in the pixel coordinates of its image, in which a point appears sheared by the leftover of the shear). Stopping." );
+				return null;
+			}
+		}
+
 		final Img< FloatType > avgPSF =  PSFCombination.computeAverageImage( psfs.values(), new ArrayImgFactory< FloatType >(), true );
 
 		// normalize PSF

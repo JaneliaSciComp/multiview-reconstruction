@@ -61,6 +61,7 @@ import net.preibisch.mvrecon.process.export.Calibrateable;
 import net.preibisch.mvrecon.process.export.ImgExport;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools.ImgDataType;
+import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -114,6 +115,9 @@ public class Image_Deconvolution implements PlugIn
 		// query exporter parameters
 		if ( !exporter.queryParameters( decon ) )
 			return false;
+
+		// what the input of the deconvolution has to say about sheared views is logged once per run
+		ShearedViews.resetWarnings();
 
 		final List< Group< ViewDescription > > deconGroupBatches = decon.getFusionGroups();
 		int i = 0;

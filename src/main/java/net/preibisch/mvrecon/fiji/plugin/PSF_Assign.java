@@ -50,6 +50,7 @@ import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunction;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.psf.PSFExtraction;
 
 public class PSF_Assign implements PlugIn
 {
@@ -139,6 +140,9 @@ public class PSF_Assign implements PlugIn
 
 			for ( final ViewId viewId : viewIds )
 			{
+				if ( !canAssign( spimData, psfs.get( psfChoice ), viewId, file ) )
+					continue;
+
 				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Assigning '" + file + "' to " + Group.pvid( viewId ) );
 				spimData.getPointSpreadFunctions().addPSF( viewId, new PointSpreadFunction( spimData.getBasePathURI(), file ) );
 				if ( saveXml )
@@ -163,6 +167,20 @@ public class PSF_Assign implements PlugIn
 
 			if ( img == null )
 				return false;
+
+			// a PSF is in the pixel coordinates of the image of its view, which for a sheared view is not the camera frame
+			for ( final ViewId viewId : viewIds )
+			{
+				final double[] shear = PSFExtraction.pixelFrameShear( spimData.getSequenceDescription().getViewDescription( viewId ).getViewSetup() );
+
+				if ( shear[ 0 ] != 0 || shear[ 1 ] != 0 )
+				{
+					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): NOTE: " + Group.pvid( viewId ) + " is a sheared view. Its PSF has to be given in the pixel " +
+							"coordinates of its image (as a PSF extracted from the view is), in which a point appears sheared by (" + ( 0 - shear[ 0 ] ) + ", " + ( 0 - shear[ 1 ] ) +
+							") px per plane against the camera frame: the leftover of the shear, which the registration of the view takes out again." );
+					break;
+				}
+			}
 
 			String localFileName = null;
 
@@ -293,7 +311,7 @@ public class PSF_Assign implements PlugIn
 					{
 						IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): No corresponding view found for: " + Group.pvid( vdT ) );
 					}
-					else
+					else if ( canAssign( spimData, corresponding, viewId, spimData.getPointSpreadFunctions().getPointSpreadFunctions().get( corresponding ).getFile() ) )
 					{
 						final String file = spimData.getPointSpreadFunctions().getPointSpreadFunctions().get( corresponding ).getFile();
 
@@ -399,6 +417,30 @@ public class PSF_Assign implements PlugIn
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether the PSF of one view can be given to another view. It cannot if the two views do not have the same
+	 * shear: a PSF is in the pixel coordinates of the image of its view, in which a point of a sheared view appears
+	 * sheared by the leftover of its shear ({@link PSFExtraction#samePixelFrame}). It is logged if it cannot.
+	 *
+	 * @param spimData - the dataset
+	 * @param from - the view the PSF belongs to
+	 * @param to - the view it is to be assigned to
+	 * @param file - the file of the PSF (for the log)
+	 * @return whether the PSF can be assigned
+	 */
+	public static boolean canAssign( final SpimData2 spimData, final ViewId from, final ViewId to, final String file )
+	{
+		if ( PSFExtraction.samePixelFrame(
+				spimData.getSequenceDescription().getViewDescription( from ).getViewSetup(),
+				spimData.getSequenceDescription().getViewDescription( to ).getViewSetup() ) )
+			return true;
+
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): NOT assigning '" + file + "' of " + Group.pvid( from ) + " to " + Group.pvid( to ) +
+				": the two views do not have the same shear, the PSF of the one is not in the pixel coordinates of the other." );
+
+		return false;
 	}
 
 	public static Img< FloatType > loadAndTestPSF( final File file )

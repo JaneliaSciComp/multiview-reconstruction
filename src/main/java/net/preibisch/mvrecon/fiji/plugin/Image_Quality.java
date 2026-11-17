@@ -85,6 +85,15 @@ public class Image_Quality implements PlugIn
 			final SpimData2 spimData,
 			final List< ViewId > viewsToProcess )
 	{
+		// the FRC is measured on the image of a view as it is loaded, which is not right for sheared views
+		final String refused = FRCTools.refusal( spimData, viewsToProcess );
+
+		if ( refused != null )
+		{
+			IOFunctions.println( refused );
+			return false;
+		}
+
 		final QualityGUI quality = new QualityGUI( spimData, viewsToProcess );
 
 		if ( !quality.queryDetails() )
@@ -138,6 +147,7 @@ public class Image_Quality implements PlugIn
 			final ViewRegistrations registrations = spimData.getViewRegistrations();
 
 			final ArrayList< Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > > data = new ArrayList<>();
+			final ArrayList< ViewId > dataViews = new ArrayList<>();
 
 			for ( final ViewId viewId : group )
 			{
@@ -165,9 +175,11 @@ public class Image_Quality implements PlugIn
 						FRCTools.computeFRC( viewId, imgLoader, quality.getFRCStepSize(), quality.getFFTSize(), quality.getUseRelativeFRC() );
 
 				data.add( new ValuePair<>( frc.getRandomAccessibleInterval(), transform ) );
+				dataViews.add( viewId );
 			}
 
-			final RandomAccessibleInterval< FloatType > virtualQuality = FRCTools.fuseRAIs( data, quality.getDownsampling(), quality.getBoundingBox(), 1 );
+			// a quality image is used where its view has data that may be used
+			final RandomAccessibleInterval< FloatType > virtualQuality = FRCTools.fuseRAIs( spimData, dataViews, data, quality.getDownsampling(), quality.getBoundingBox(), 1 );
 
 			if ( !export( virtualQuality, taskExecutor, new FloatType(), quality, exporter, group, null ) )
 				return false;
