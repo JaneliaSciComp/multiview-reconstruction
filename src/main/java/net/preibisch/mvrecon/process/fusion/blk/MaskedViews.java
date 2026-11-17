@@ -59,9 +59,20 @@ import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
  * Blending is the default of the fusion dialog and of "display fused": for views with masks they fall back to the
  * plain average with a message ({@link #dialogDefault}); asking for a type that is not available is an error.
  * Sheared views without a mask are not affected by any of this.
+ * <p>
+ * The per-view interface of the fusion ({@link BlkViews}, {@link ViewRegion}) follows the same rules: the region of
+ * a view with a mask has the mask as a 0/1 weight and no blending weight ({@link #noBlending}).
  */
 public class MaskedViews
 {
+	/**
+	 * why a view with a mask has no blending weight in the per-view interface of the fusion
+	 * ({@link BlkViews#blending(ViewRegion, float[], float[])})
+	 */
+	public static final String noBlending = "A view with a mask has no blending weight yet: blending towards the edge of a mask is not written, and a mask is not "
+			+ "applied as a hard step inside a blended weight. Views with masks can be averaged without blending (the mask as a 0/1 weight), or their masks "
+			+ "have to be removed.";
+
 	/**
 	 * @param masks - the masks of a dataset, may be null
 	 * @param views - the views of a fusion

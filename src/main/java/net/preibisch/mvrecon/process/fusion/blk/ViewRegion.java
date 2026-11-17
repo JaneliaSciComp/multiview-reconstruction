@@ -29,15 +29,20 @@ import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.blocks.BlockSupplier;
+import net.imglib2.algorithm.blocks.transform.Transform.Interpolation;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.NativeType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
+import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.fusion.intensity.Coefficients;
 import net.preibisch.mvrecon.process.fusion.intensity.IntensityCorrection;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.ViewMaskRegion;
 
 /**
  * Where a view has data that may be used: what the per-view interface of the block-based fusion ({@link BlkViews})
@@ -69,8 +74,26 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * <p>
  * <b>Masks.</b> A region can be restricted further by a mask in the target coordinates ({@link #restrictedTo}): a
  * target pixel then is inside only where the mask is not 0 as well, and has a blending weight only there.
- * {@link #of(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D)} is the one place where the mask of a
- * view of a dataset is to be joined.
+ * <p>
+ * <b>The mask of a view</b> (its stored mask and its box set, {@link ViewMasks}) is joined in one place,
+ * {@link #of(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D, int)}: the region of a view that has a
+ * mask is restricted to it, evaluated as the affine fusion ({@link BlkAffineFusion}) evaluates it, by the same code.
+ * The mask is rendered on the pixels of the opened image ({@link ViewMaskRegion}; for a sheared view on its canvas,
+ * re-indexed as the image is) and looked up at the source positions of the transformation of the image
+ * ({@link TransformedMask}): a target pixel is inside only where every pixel that contributes to its interpolation
+ * is valid, with n-linear interpolation the 2 x 2 x 2 pixels around the position, with nearest-neighbour
+ * interpolation the one that is sampled. That is why such a region knows the interpolation it was made for
+ * ({@link #viewMaskInterpolation()}). The mask of the region, its bounds and the image that tells where it has data
+ * follow the mask of the view. A <em>blending weight</em> does not exist for such a region ({@link #hasViewMask()};
+ * {@link BlkViews#blending(ViewRegion, float[], float[])} throws): blending towards the edge of a mask is not
+ * written yet, and the mask of a view is never applied as a hard step in a blended weight instead (as in the
+ * fusion, {@link MaskedViews}). A view without a mask, in any dataset, has exactly the region it has without this.
+ * <p>
+ * The lookup repeats the arithmetic of the block transformation of stored images, so of those no pixel that is not
+ * valid ever contributes. An image that is computed when it is read is sampled per target pixel in double precision
+ * instead ({@link BlkViews#image}): where a position falls onto a pixel (n-linear) or onto the middle between two
+ * pixels (nearest neighbour) within the precision of float, the two can decide differently, and the pixel next to
+ * the edge of the mask can then enter (for n-linear interpolation with a weight within that precision).
  * <p>
  * Instances are immutable.
  */
@@ -88,16 +111,33 @@ public class ViewRegion
 	/** a further restriction in target coordinates (inside where it is not 0), or null */
 	private final BlockSupplier< UnsignedByteType > mask;
 
+	/**
+	 * the interpolation the mask of the view was joined for (1 = n-linear, 0 = nearest neighbour), -1 if the mask of
+	 * a view is not part of {@link #mask}
+	 */
+	private final int viewMaskInterpolation;
+
 	private ViewRegion(
 			final Interval box,
 			final AffineTransform3D transform,
 			final ShearGeometry.Level shearLevel,
 			final BlockSupplier< UnsignedByteType > mask )
 	{
+		this( box, transform, shearLevel, mask, -1 );
+	}
+
+	private ViewRegion(
+			final Interval box,
+			final AffineTransform3D transform,
+			final ShearGeometry.Level shearLevel,
+			final BlockSupplier< UnsignedByteType > mask,
+			final int viewMaskInterpolation )
+	{
 		this.box = box == null ? null : new FinalInterval( box );
 		this.transform = transform.copy();
 		this.shearLevel = shearLevel;
 		this.mask = mask;
+		this.viewMaskInterpolation = viewMaskInterpolation;
 	}
 
 	/**
@@ -114,11 +154,11 @@ public class ViewRegion
 	}
 
 	/**
-	 * The region of a view of a dataset in an image of it: where the view has data that may be used. This is the
-	 * entry point for views of a dataset, and <b>the one place where the mask of a view is to be joined</b> (masks
-	 * belong to the dataset): the mask of the view, brought to the target coordinates as a block supplier that is 0
-	 * where the view is invalid, is added with {@link #restrictedTo}; everything that asks {@link BlkViews} with the
-	 * region then follows it.
+	 * The region of a view of a dataset in an image of it that is transformed with n-linear interpolation:
+	 * {@link #of(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D, int)} with the interpolation 1.
+	 * Without a mask of the view the interpolation makes no difference. With one this is the conservative choice:
+	 * the mask for n-linear interpolation also holds for an image that is sampled with nearest-neighbour
+	 * interpolation, which then loses up to a pixel at the edge of the mask.
 	 *
 	 * @param data - the dataset
 	 * @param viewId - the view
@@ -128,11 +168,10 @@ public class ViewRegion
 	 * 		does not have to be 0)
 	 * @param imageToTarget - from the pixel coordinates of the opened image to the target coordinates, what the
 	 * 		image itself is transformed with (copied)
-	 * @return the region of the view: of its image ({@link #isImage()}) for an ordinary view, the valid raw box of the
-	 * 		opened level for a sheared view; {@link #isEmpty()} for a sheared view that has no valid region at that
-	 * 		level (it is not wider than twice its integer shear), which is logged once
+	 * @return the region of the view, see the method with the interpolation
 	 * @throws IllegalArgumentException if the view is sheared and the image cannot be the canvas of a level with
 	 * 		these factors
+	 * @throws IllegalStateException if the view has a mask that cannot be used, see the method with the interpolation
 	 */
 	public static ViewRegion of(
 			final AbstractSpimData< ? > data,
@@ -141,6 +180,46 @@ public class ViewRegion
 			final Interval image,
 			final AffineTransform3D imageToTarget )
 	{
+		return of( data, viewId, factors, image, imageToTarget, 1 );
+	}
+
+	/**
+	 * The region of a view of a dataset in an image of it: where the view has data that may be used. This is the
+	 * entry point for views of a dataset, and <b>the one place where the mask of a view is joined</b> (masks belong
+	 * to the dataset, {@code SpimData2.getViewMasks()}): the region of a view that has a mask (a stored mask, a box
+	 * set, or both) is restricted to it, see the class description; everything that asks {@link BlkViews} with the
+	 * region then follows it. The mask is evaluated as in {@link BlkAffineFusion}, by the same code
+	 * ({@link ViewMaskRegion}, {@link TransformedMask}). For a view without a mask, in a dataset without masks or
+	 * with masks of other views, the region is the one without any of this.
+	 *
+	 * @param data - the dataset
+	 * @param viewId - the view
+	 * @param factors - the downsampling factors (fx, fy, fz) of the pyramid level the image was opened at, as
+	 * 		{@code DownsampleTools.openDownsampled} reports them; (1, 1, 1) for the image at full resolution
+	 * @param image - the interval of the opened image, or of an image that was computed on its pixel grid (its min
+	 * 		does not have to be 0)
+	 * @param imageToTarget - from the pixel coordinates of the opened image to the target coordinates, what the
+	 * 		image itself is transformed with (copied)
+	 * @param interpolation - the interpolation the image is transformed with: 1==linear, 0==nearest neighbor (as for
+	 * 		{@link BlkAffineFusion}). It decides which pixels of the image have to be valid in the mask of the view
+	 * 		for a target pixel to be inside; without a mask it is not used
+	 * @return the region of the view: of its image ({@link #isImage()}) for an ordinary view, the valid raw box of the
+	 * 		opened level for a sheared view, restricted to the mask of the view if it has one ({@link #hasViewMask()});
+	 * 		{@link #isEmpty()} for a sheared view that has no valid region at that level (it is not wider than twice
+	 * 		its integer shear), which is logged once
+	 * @throws IllegalArgumentException if the view is sheared and the image cannot be the canvas of a level with
+	 * 		these factors
+	 * @throws IllegalStateException if the view has a mask and the data of its stored mask is gone, the stored mask
+	 * 		does not fit the view, or the factors are not whole numbers (the message names the view)
+	 */
+	public static ViewRegion of(
+			final AbstractSpimData< ? > data,
+			final ViewId viewId,
+			final double[] factors,
+			final Interval image,
+			final AffineTransform3D imageToTarget,
+			final int interpolation )
+	{
 		final BasicViewDescription< ? > vd = data.getSequenceDescription().getViewDescriptions().get( viewId );
 
 		if ( vd == null )
@@ -148,20 +227,44 @@ public class ViewRegion
 
 		final ShearGeometry.Level level = ShearedViews.level( vd.getViewSetup(), factors, image );
 
+		final ViewRegion region;
+
 		// an ordinary view: its image
 		if ( level == null )
-			return ofImage( image, imageToTarget );
-
-		// a sheared view: the valid raw box of the opened level, so that the padding of its image is never used
-		if ( !ShearedViews.hasValidRegion( level ) )
 		{
-			ShearedViews.warnOnce( "WARNING: the sheared view " + Group.pvid( viewId ) + " is not used, it has no valid region at the downsampling "
-					+ Util.printCoordinates( factors ) + " (" + level + "): it is not wider than twice its integer shear." );
+			region = ofImage( image, imageToTarget );
+		}
+		else
+		{
+			// a sheared view: the valid raw box of the opened level, so that the padding of its image is never used
+			if ( !ShearedViews.hasValidRegion( level ) )
+			{
+				ShearedViews.warnOnce( "WARNING: the sheared view " + Group.pvid( viewId ) + " is not used, it has no valid region at the downsampling "
+						+ Util.printCoordinates( factors ) + " (" + level + "): it is not wider than twice its integer shear." );
 
-			return new ViewRegion( null, imageToTarget, level, null );
+				return new ViewRegion( null, imageToTarget, level, null );
+			}
+
+			region = new ViewRegion( level.validRawBox(), ShearedViews.rawToTarget( level, image, imageToTarget ), level, null );
 		}
 
-		return new ViewRegion( level.validRawBox(), ShearedViews.rawToTarget( level, image, imageToTarget ), level, null );
+		// The mask of the view (stored mask AND box set), if it has one, as the affine fusion joins it: it lives on
+		// the pixels of the opened image (for a sheared view the canvas of the level, onto which the mask of the raw
+		// stack is re-indexed as the image is), is 1 where every source pixel of the interpolation of a target pixel
+		// is valid, and is transformed like the image; where the view has data at all is the box above.
+		final ViewMasks masks = ( data instanceof SpimData2 ) ? ( ( SpimData2 ) data ).getViewMasks() : null;
+		final BinaryMask pixelMask = masks == null ? null
+				: ViewMaskRegion.of( masks, viewId, vd.getViewSetup(), factors, image.dimensionsAsLongArray(), null, image );
+
+		if ( pixelMask == null )
+			return region;
+
+		final boolean linear = ( interpolation == 1 );
+
+		return new ViewRegion(
+				region.box, region.transform, region.shearLevel,
+				TransformedMask.create( pixelMask, imageToTarget, linear ? Interpolation.NLINEAR : Interpolation.NEARESTNEIGHBOR ),
+				linear ? 1 : 0 );
 	}
 
 	/**
@@ -169,6 +272,10 @@ public class ViewRegion
 	 * not 0, and has a blending weight only there (the weight is cut off at the edge of the mask, it does not ramp
 	 * towards it). The interpolation of the image is not looked at here: the mask has to be 0 already where a pixel
 	 * that the interpolation reads is invalid.
+	 * <p>
+	 * This is for a restriction that the caller defines and answers for. The mask of a view of a dataset is joined
+	 * by {@link #of(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D, int)}; a region that carries one
+	 * ({@link #hasViewMask()}) has no blending weight, with or without a further restriction.
 	 *
 	 * @param mask - 0 where the view is invalid and any other value (1 or 255) where it is valid, in the target
 	 * 		coordinates of this region, defined everywhere
@@ -179,7 +286,7 @@ public class ViewRegion
 		if ( mask == null )
 			throw new IllegalArgumentException( "No mask to restrict the region to." );
 
-		return new ViewRegion( box, transform, shearLevel, this.mask == null ? mask : Restricted.of( this.mask, mask ) );
+		return new ViewRegion( box, transform, shearLevel, this.mask == null ? mask : Restricted.of( this.mask, mask ), viewMaskInterpolation );
 	}
 
 	/**
@@ -229,11 +336,33 @@ public class ViewRegion
 	}
 
 	/**
-	 * @return the mask this region is restricted to ({@link #restrictedTo}), in target coordinates, or null
+	 * @return the mask this region is restricted to, in target coordinates, or null: the mask of the view
+	 * 		({@link #hasViewMask()}), the masks of {@link #restrictedTo}, or all of them
 	 */
 	public BlockSupplier< UnsignedByteType > mask()
 	{
 		return mask;
+	}
+
+	/**
+	 * @return whether the view has a mask (a stored mask, a box set, or both) that this region is restricted to, see
+	 * 		{@link #of(AbstractSpimData, ViewId, double[], Interval, AffineTransform3D, int)}. Such a region has a
+	 * 		mask, bounds and an image that tells where it has data, but no blending weight
+	 * 		({@link BlkViews#blending(ViewRegion, float[], float[])} throws)
+	 */
+	public boolean hasViewMask()
+	{
+		return viewMaskInterpolation >= 0;
+	}
+
+	/**
+	 * @return the interpolation the mask of the view was joined for: 1 (n-linear: a target pixel is inside where the
+	 * 		2 x 2 x 2 pixels around its position in the image are valid) or 0 (nearest neighbour: where the pixel
+	 * 		that is sampled is valid); -1 if the region is not restricted to a mask of the view
+	 */
+	public int viewMaskInterpolation()
+	{
+		return viewMaskInterpolation;
 	}
 
 	/**
@@ -278,6 +407,7 @@ public class ViewRegion
 		if ( isEmpty() )
 			return "no usable data (" + shearLevel + ")";
 
-		return ( isImage() ? "image " : "valid raw box of a sheared view (" + shearLevel + ") " ) + Util.printInterval( box ) + ( mask == null ? "" : ", restricted by a mask" );
+		return ( isImage() ? "image " : "valid raw box of a sheared view (" + shearLevel + ") " ) + Util.printInterval( box )
+				+ ( mask == null ? "" : hasViewMask() ? ", restricted by the mask of the view" : ", restricted by a mask" );
 	}
 }

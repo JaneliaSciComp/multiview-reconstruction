@@ -104,6 +104,16 @@ public class Image_Deconvolution implements PlugIn
 			final List< ViewId > viewList,
 			final ExecutorService service )
 	{
+		// masks are not supported in the deconvolution yet (its weights are blended; no hard step at a mask instead)
+		final String refused = ProcessInputImages.refusal( spimData, viewList );
+
+		if ( refused != null )
+		{
+			IOFunctions.println( refused );
+			service.shutdown();
+			return false;
+		}
+
 		final DeconvolutionGUI decon = new DeconvolutionGUI( spimData, viewList, service );
 
 		if ( !decon.queryDetails() )

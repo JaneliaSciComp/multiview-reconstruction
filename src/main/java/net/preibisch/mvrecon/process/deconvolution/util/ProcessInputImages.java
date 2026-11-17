@@ -48,10 +48,12 @@ import net.imglib2.util.ConstantUtils;
 import net.imglib2.util.Util;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.process.deconvolution.MultiViewDeconvolution;
 import net.preibisch.mvrecon.process.deconvolution.normalization.NormalizingRandomAccessibleInterval;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.blk.MaskedViews;
 import net.preibisch.mvrecon.process.fusion.blk.ViewRegion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
@@ -84,6 +86,11 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * (beyond them lies padding, not image data). The registration of a sheared view maps the pixels of its image (the
  * canvas) and carries the leftover shear, so a PSF that was extracted from that image is transformed with it like
  * the PSF of any other view.
+ * <p>
+ * <b>Views with masks are refused</b> ({@link #refusal}): masks (stored masks, box sets) are not supported in the
+ * deconvolution yet. The weights of the views are blended ramps; blending towards the edge of a mask is not written,
+ * and a mask is not cut into the weights as a hard step instead (the rule of the fusion). {@link #fuseGroups} throws
+ * before anything is set up, the plugin asks {@link #refusal} before its dialog.
  * <p>
  * <b>How images and weights are held</b> (the choices of the dialog, {@link FusionTools.ImgDataType}). They are
  * computed in blocks of {@link MultiViewDeconvolution#cellDim} pixels when they are accessed:
@@ -372,6 +379,35 @@ public class ProcessInputImages< V extends ViewId >
 	}
 
 	/**
+	 * Whether views can be deconvolved. They cannot if any of them has a mask (a stored mask, a box set, or both):
+	 * masks are not supported in the deconvolution yet. The weights of its views are blended ramps, blending
+	 * towards the edge of a mask is not written, and a mask is not cut into the weights as a hard step instead (as
+	 * the fusion refuses its blended types for views with masks, {@link MaskedViews#refusal}).
+	 *
+	 * @param spimData - the dataset
+	 * @param viewIds - the views that are to be deconvolved
+	 * @return null if these views can be deconvolved, otherwise the reason why they cannot
+	 */
+	public static String refusal( final AbstractSpimData< ? > spimData, final Collection< ? extends ViewId > viewIds )
+	{
+		final ViewMasks masks = ( spimData instanceof SpimData2 ) ? ( ( SpimData2 ) spimData ).getViewMasks() : null;
+
+		if ( !MaskedViews.anyMask( masks, viewIds ) )
+			return null;
+
+		final ArrayList< ViewId > masked = new ArrayList<>();
+
+		for ( final ViewId viewId : viewIds )
+			if ( masks.hasMask( viewId ) )
+				masked.add( viewId );
+
+		return "Masks are not supported in the (multi-view) deconvolution yet: the weights of its views are blended, blending towards the edge of a mask is not "
+				+ "written, and a mask is not applied as a hard step in the weights instead. " + masked.size() + " of the " + viewIds.size() + " selected views "
+				+ "have a mask (the first one: " + Group.pvid( masked.get( 0 ) ) + "). To deconvolve these views, their masks would have to be removed "
+				+ "(ViewSetup Explorer: Masks > Remove masks of selected views).";
+	}
+
+	/**
 	 * Sets up, for every group, what its image and its unnormalized weight are computed from (see the class
 	 * description): blocks in the coordinates of the (downsampled) bounding box, with its min at 0.
 	 *
@@ -391,6 +427,7 @@ public class ProcessInputImages< V extends ViewId >
 	 * @param intensityAdjustments - the intensity adjustments of the views, or null
 	 * @param <V> - the views
 	 * @return the (downsampled) bounding box
+	 * @throws IllegalArgumentException if a view of the groups has a mask ({@link #refusal}); nothing is set up then
 	 */
 	public static < V extends ViewId > Interval fuseGroups(
 			final AbstractSpimData< ? > spimData,
@@ -406,6 +443,17 @@ public class ProcessInputImages< V extends ViewId >
 			final float[] blendingBorderDecon,
 			final Map< ? extends ViewId, Coefficients > intensityAdjustments )
 	{
+		// views with masks: not supported yet (no blending towards the edge of a mask, and no hard step instead)
+		final ArrayList< ViewId > allViews = new ArrayList<>();
+
+		for ( final Group< V > group : groups )
+			allViews.addAll( group.getViews() );
+
+		final String refused = refusal( spimData, allViews );
+
+		if ( refused != null )
+			throw new IllegalArgumentException( refused );
+
 		int i = 0;
 
 		// scale the bounding box if necessary
@@ -454,7 +502,8 @@ public class ProcessInputImages< V extends ViewId >
 
 				// where the view has data that may be used: its image, or for a sheared view (whose image is padded
 				// with zeros) the valid region of the opened level. Image, weights and bounds are taken from it.
-				final ViewRegion region = BlkViews.region( spimData, viewId, ds, inputImg, transform );
+				// (the image is interpolated linearly; views with masks were refused above)
+				final ViewRegion region = BlkViews.region( spimData, viewId, ds, inputImg, transform, 1 );
 
 				if ( intensityAdjustments != null && intensityAdjustments.containsKey( viewId ) )
 					inputImg = region.correctIntensities( inputImg, intensityAdjustments.get( viewId ) );

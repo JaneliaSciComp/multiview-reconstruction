@@ -37,6 +37,7 @@ import net.imglib2.Interval;
 import net.imglib2.Point;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.blocks.BlockSupplier;
+import net.imglib2.algorithm.blocks.convert.Convert;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.ConstantUtils;
@@ -45,8 +46,10 @@ import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.blk.MaskedViews;
 import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.fusion.blk.ViewRegion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
@@ -137,6 +140,13 @@ public class FRCTools
 	 * ({@link BlkViews#region}): for an ordinary view in the whole image, for a sheared (stage-scanned) view, whose
 	 * image is padded with zeros, in its valid region. Note that this is about fusing: {@link #computeFRC} itself
 	 * measures on the image as it is opened and is not made for sheared views (the plugin refuses them).
+	 * <p>
+	 * <b>Views with masks.</b> If any of the views has a mask (a stored mask, a box set, or both), the images are
+	 * fused as the affine fusion fuses views with masks by default: as the <em>plain average</em> of the images, each
+	 * with a weight of 1 where every pixel that its interpolation reads is valid in the mask of its view, and of 0
+	 * elsewhere (a line in the log says so). Nothing of a masked pixel enters, and nothing is blended: blending
+	 * towards the edge of a mask is not written yet, and a hard step in a blended weight is not used instead
+	 * ({@link MaskedViews}). Without masks nothing changes.
 	 *
 	 * @param spimData - the dataset, or null if the images are not views of a dataset
 	 * @param viewIds - for every image (in the order of {@code data}) the view it was computed on: the image has the
@@ -177,6 +187,13 @@ public class FRCTools
 		final ArrayList< BlockSupplier< FloatType > > weights = new ArrayList<>();
 		final ArrayList< Interval > bounds = new ArrayList<>();
 
+		// views with masks are averaged inside their masks, without blending (as the fusion does, MaskedViews)
+		final boolean anyMask = spimData instanceof SpimData2 && viewIds != null && MaskedViews.anyMask( ( ( SpimData2 ) spimData ).getViewMasks(), viewIds );
+
+		if ( anyMask )
+			IOFunctions.println( "Views with masks: the images are fused as their plain average inside the masks of the views, without blending "
+					+ "(blending towards the edge of a mask is not written yet)." );
+
 		int i = 0;
 
 		for ( final Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > d : data )
@@ -190,9 +207,9 @@ public class FRCTools
 			}
 
 			// where the image may be used: everywhere, or for an image of a view where the view has usable data
-			// (the image of a sheared view is padded with zeros)
+			// (the image of a sheared view is padded with zeros, a view can have a mask)
 			final ViewRegion region = ( spimData == null || viewIds == null ) ?
-					ViewRegion.ofImage( d.getA(), model ) : BlkViews.region( spimData, viewIds.get( i ), fullResolution, d.getA(), model );
+					ViewRegion.ofImage( d.getA(), model ) : BlkViews.region( spimData, viewIds.get( i ), fullResolution, d.getA(), model, interpolation );
 			++i;
 
 			// 0 outside of the image as before; with an outside value an image that is computed when it is read (the
@@ -206,7 +223,13 @@ public class FRCTools
 			
 			FusionTools.adjustBlending( getDimensions( d.getA() ), "", blending, border, model );
 
-			weights.add( BlkViews.blending( region, border, blending ) );
+			// the plain average for views with masks: a weight of 1 where the view may be used (the mask of the
+			// region, with the mask of its view), as the average of the affine fusion; otherwise the blending
+			if ( anyMask )
+				weights.add( BlkViews.mask( region, border ).andThen( Convert.convert( new FloatType() ) ) );
+			else
+				weights.add( BlkViews.blending( region, border, blending ) );
+
 			bounds.add( BlkViews.bounds( region, border ) );
 		}
 
