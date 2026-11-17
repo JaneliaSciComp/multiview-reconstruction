@@ -1,0 +1,688 @@
+# Sheared Volumes and Masks — Design
+
+Consolidated design, agreed between Stephan Preibisch and Claude on 2026-11-16 and reviewed against the code of
+multiview-reconstruction (MVR), BigStitcher-Spark and BigStitcher by nine independent reviewers on the same day.
+**Nothing is implemented yet.**
+
+This file states the design as it stands. The discussion that led to it, with every quote, alternative and the
+review's findings, is kept in `shearing-masks.md`. Everything below is agreed unless it is marked **to define** (a
+detail left to the implementation) or **open** (a fact still missing).
+
+## 1. Scope
+
+**Goal.** Load stage-scanned (sheared) stacks directly, without a deskew-and-resample step before import, and support
+per-view masks in detection, fusion, intensity matching and display. Masks are a general feature; their typical use
+is with normal, unsheared stacks.
+
+**Validation targets.**
+
+- **Shroff** asymmetric diSPIM: three views of one volume, two of them sheared (section 3.3).
+- **VIPS-LICONN:** multi-tile, several layers in z; similar to the Shroff design. Its details are **open** (section
+  15).
+
+**Out of scope.** `../shroff-shearing` is a separate project, read only for context. pcmatch is not changed: it reads
+the containers directly and would see raw sheared stacks, so sheared datasets get their embeddings from MVR or
+BigStitcher-Spark.
+
+**Order of work.**
+
+1. Remove the old virtual fusion and the old non-rigid fusion, and move the deconvolution to the block-based fusion
+   (section 13).
+2. Shearing and masks on the cleaned-up code (sections 3 to 12).
+3. After everything: the thin-plate-spline fusion in the GUI, with an interactive preview that has to be written.
+
+**Working principle.** Design for the normal workflow. An unusual case gets the simplest safe behaviour (refuse with
+a message, or drop with an explicit yes) and is added properly only when it is actually needed.
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| Raw stack | The stored image of a view: W x H x D pixels, plane index z. |
+| Shear | `sx`, `sy`: how far each plane is shifted against the previous one, in raw pixels of that axis per plane. |
+| Nominal shear | The shear the dataset is defined with. It never changes. |
+| Integer shear | The shear rounded to whole pixels, per pyramid level: `n` (level 0: `n0`). |
+| Leftover | Shear minus integer shear, below half a pixel per plane at definition. It lives in the view's transforms. |
+| Canvas | The image the wrapping loader serves: the raw stack with every plane shifted by its whole number of pixels, padded with zeros to a box. Its size is the view's image size. |
+| Footprint | The part of the canvas that holds data. |
+| Valid region | Where a view's pixels may be used: its footprint AND its mask. |
+| Skew | The angle by which a level's canvas grid is tilted against the true camera frame, caused by the leftover. |
+
+## 3. Geometry and conventions
+
+### 3.1 Why a shear is not just another affine
+
+Trilinear interpolation of the raw stack interpolates between planes along the stage direction, not along the optical
+axis. With 13.5 px between consecutive planes, structures between planes come out as ghost pairs, and a bead does not
+overlap itself from plane to plane, so detection on raw sheared pixels fails. The interpolation has to happen in the
+deskewed (camera) frame.
+
+### 3.2 The approach
+
+The shear is split in two:
+
+- **The integer part is applied by the image loader** as pure re-indexing: plane z is shifted by `n x z` whole pixels.
+  The pixel values are the raw ones; nothing is interpolated.
+- **The leftover goes into the view's transforms**, so fusion interpolates once, with the existing code, on a grid
+  that is axis-aligned to within half a pixel per plane.
+
+Refining the shear later only changes the leftover; the pixel grid, the stored interest points and the pyramid stay
+valid.
+
+### 3.3 Example data (Shroff)
+
+| View | Raw size | Pixel (µm) | Stage step | Shear along x | Plane spacing | Orientation |
+|---|---|---|---|---|---|---|
+| A | 2048 x 1024 x 201 | 0.0618 x 0.1236 | 1 µm | 13.52 px / plane | 0.549 µm | rotation about y +33.3° |
+| B | 1408 x 704 x 201 | 0.0881 x 0.1762 | 1 µm | 6.23 px / plane | 0.836 µm | z flip, rotation about y −56.7° |
+| C | 1024 x 2048 x 121 | 0.1068947 x 0.05344735 | 0.5 µm | none | 0.5 µm | — |
+
+Shear = stage step x sin θ / pixel size, plane spacing = stage step x cos θ, θ = angle between scan direction and
+optical axis (56.7° for A, 33.3° for B). All three views also have unequal pixel sizes in x and y; the conventions of
+`claude.md` ("Unequal Pixel Sizes in X and Y") apply unchanged, because the canvas has the raw pixel sizes.
+
+### 3.4 Conventions
+
+1. **Definition and sign.** The shear is defined in the raw stack's own index space: raw pixel (x, y, z) belongs at
+   X = x + sx·z, Y = y + sy·z. This is the convention of hot-knife's `--shearX` / `--shearY`. In the raw stack a
+   structure that stands still moves by −s pixels from one plane to the next. Shear along x, along y, or both at once
+   is supported.
+2. **Rounding** is half away from zero, so a mirrored stack gets the mirrored integer shear.
+3. **The integer shears are fixed.** Every level's integer shear is rounded from the nominal shear (section 6). A
+   refined shear never changes them; only the re-validation tool (section 5.4) does, as an explicit action.
+4. **Origin.** Raw pixel (0, 0, 0) stays where the view's registration puts it, for either sign. With a negative
+   shear the canvas is shifted so that it starts at 0 (plane 0 then sits at `|n| x (D − 1)`); that offset is taken out
+   again in the transforms.
+5. **The leftover is folded into the "calibration" entry** of the view's transform list. One entry, still named
+   "calibration", whose matrix is calibration x leftover shear, with the canvas offset in its translation column. For
+   View_A:
+
+   ```
+   1   0   -0.48   0
+   0   2    0      0
+   0   0    8.883  0
+   ```
+
+   The diagonal stays the scaling, so code that takes the last list entry as the calibration and reads its diagonal
+   keeps working, and nothing can drop the shear by accident. "Reset to calibration" and the resave build the entry
+   through one shared helper. Code that multiplies a shift by the diagonal only (for example "move to regular grid")
+   applies the whole matrix for sheared views.
+6. **Voxel size in z** is the plane spacing along the optical axis (stage step x cos θ), not the stage step.
+7. **Flips and mirrors stay in the registrations** and are never applied in the pixel frame of a sheared view: a
+   pixel-frame mirror would mirror the leftover as well. The loader never reorders or mirrors planes. Planes stored in
+   reverse order mean the opposite sign of the shear.
+8. **Where the shear is stored.** The nominal shear and the raw size are stored on the view setup, where all planning
+   code can read them; the loader takes them from there.
+
+## 4. The wrapping image loader
+
+**What it is.** A loader in the style of `SplitViewerImgLoader` that wraps an existing loader and serves the canvas of
+every pyramid level, lazily.
+
+**Origin of the idea.** The split into an integer re-indexing and a real remainder is the integer affine
+decomposition prototyped in hot-knife (`LongAffineTransform`, `LongAffineRandomAccessible`). For a shear along the
+image axes the re-indexing is trivial and is written in MVR; the prototype is not copied. hot-knife's per-plane
+transformed stack (`ViewISPIMStack`) remains the tool if a shear is ever not linear in z.
+
+**Base loaders.** Only bases that are both a `ViewerImgLoader` and a `MultiResolutionImgLoader`: N5, OME-Zarr, HDF5.
+Every other dataset is resaved first (section 5). All importers in MVR are plain loaders.
+
+**What it serves.**
+
+- Per level, the raw level re-indexed with that level's integer shear. The padding is **zeros**. An all-zero block
+  needs no read of the raw data.
+- The canvas of a raw stack W x H x D is `W + |nx| x (D − 1)` wide and `H + |ny| x (D − 1)` high. View_A: 4,848
+  instead of 2,048 px wide, 42% of it data. A 10,000-plane scan with the same shear: about 142,000 px wide, 1.4% data.
+- The view's size in the XML is the canvas of level 0. Each level's canvas has its own size; it is not the level-0
+  size divided by the factors.
+- A level transform per level (section 6.2).
+
+**Block access.** The block-based code and BigStitcher-Spark's prefetch only work fast on cell images and a fixed set
+of views; a generic re-indexed view would fall back to per-pixel access. Recommended implementation, **to define**:
+the loader returns a lazily cached cell image whose cells are block copies of the base with a per-plane offset. That
+satisfies the block code, the prefetch and BigDataViewer's cache hints at once.
+
+**Seeing through the wrapper.** Code that branches on the loader's class needs an "unwrap to base" accessor, as the
+split loader has: cloud fetcher threads and prefetch (`GenericLoadParseQueryXML`, `URITools`), `XMLSaveAs`,
+`MissingViewsPopup`, `Switch_Attributes`, `SpimData2Tools`, the default format of the intensity coefficients,
+`isSplitDataset`.
+
+**Flat-field correction** sits below the shear: the flat-field wrapper wraps the base and is made a viewer loader, so
+it sees raw camera pixels at every level and needs no shear-aware lookup. The explorer's flat-field action inserts it
+there for a sheared dataset. A correction set up before the resave is baked in by it.
+
+**Splitting.** Sheared views cannot be split for now: "Split Views" and BigStitcher-Spark's `split-images` refuse a
+sheared dataset with a clear message. With it, the thin-plate-spline fusion is not available for sheared data in the
+first version (it only works on split datasets). Both get a design of their own later (section 14).
+
+## 5. The way in: the resave
+
+### 5.1 The resave takes the shear
+
+The resave is the only way to make a dataset sheared. There is no separate "define shear" action, and BigStitcher's
+"(De-)Skew Images" action is removed (`SkewImages`, `SkewImagesCommand`, `SkewImagesPopup` and its menu entry).
+Datasets made with the old skew action still open, since their shear is an ordinary transform; no migration is
+offered.
+
+- **Input:** the shear in pixels per plane for x and y, or stage step, angle and pixel size, from which the dialog
+  computes the shear and the plane spacing. BigStitcher-Spark's `resave` gets the same as options.
+- **Output:** the raw data with the pyramid of section 6, and a new XML with the wrapping loader, the view size set to
+  the canvas, the z voxel size set to the plane spacing, the nominal shear and raw size on the view setup, and the
+  calibration entry rebuilt with the leftover.
+- **The shear is recorded** in the action history and in its BigStitcher-Spark recipe.
+- **All entry points** get this: `Resave_N5Api`, the explorer's resave (including BigDataViewer's HDF5 writer),
+  `Resave_HDF5`, the automatic resave after dataset definition, and BigStitcher-Spark's `SparkResaveN5`, which builds
+  the new loader itself.
+- **A second resave of a sheared dataset** writes the raw data and keeps the wrapper; it never writes the canvas.
+- **To define:** how different shears per view are entered in one dialog or command line.
+
+### 5.2 What happens to existing content
+
+The shear resave is normally the first step after the dataset is defined. For a dataset that already has more:
+
+| Content | Handling |
+|---|---|
+| Transform list | Kept; only the calibration entry is rebuilt. Translations (tile positions) stay correct. Anything else gets a warning that it was made for the unsheared geometry. |
+| Interest points with correspondences and embeddings, PSFs, bounding boxes, stitching results | Not carried over. The GUI says what is dropped and asks; BigStitcher-Spark needs an explicit flag. |
+| Intensity coefficients, display settings, action history | Kept. |
+
+The input dataset is untouched. Interest points are not converted for now.
+
+### 5.3 Wrapping in place (not built)
+
+A dataset that already sits on N5, Zarr or HDF5 could be wrapped without rewriting: level 0 and the xy-only levels of
+its pyramid are valid as they are. The default pyramids of all three Shroff views end at (8,8,1) and contain no level
+with a z factor. This is built only if it is ever needed.
+
+### 5.4 Re-validating the integer shears
+
+A small tool with two parts:
+
+- **A check.** Per view it reports the leftover shear, in pixels per plane, that the current registration implies
+  (from the linear part of the view's whole transform), and warns above 1 px per plane, where neighbouring planes no
+  longer line up for the interpolation. It can also be logged after a registration.
+- **An explicit "re-round" action** for such views, also used to correct a wrong sign. It rewrites no image data: the
+  integer shear is only a parameter of the lazy re-indexing. It moves the pixel grid, so it converts what refers to
+  it: stored interest points (exactly, a whole-pixel shift per plane), the calibration entry so that the view's total
+  transform is unchanged, the view size and the footprint. Stored masks and box sets are in raw coordinates and are
+  never touched.
+- **To define:** PSFs (stored on the view's pixel grid); and that points detected under a wrong sign are not
+  converted but detected again, since detection fails on a grid that is sheared by more than the limit.
+
+## 6. Pyramids
+
+### 6.1 The schedule
+
+Sheared views are downsampled **in x and y only**, because averaging raw planes would mix planes that are offset by
+the shear. **z joins late, still in raw space:** a step may halve z only if the two planes it averages are at most
+half a pixel apart at the new level, in both sheared axes:
+
+`|sx| x fz_old / fx_new <= 0.5` and `|sy| x fz_old / fy_new <= 0.5`
+
+This comes on top of the usual rule of the proposal (z is not downsampled while it is the coarsest axis). The pyramid
+is that of the raw stack, written by the existing writer; nothing is unsheared or padded on disk.
+
+For View_A: (1,1,1) (2,2,1) (4,4,1) (8,8,1) (16,16,1) **(32,32,2) (64,64,4) (128,128,8)**. The averaged planes are
+0.42 px apart in each of the last three steps.
+
+- **One common schedule for all views of a resave**, with the latest z join among them. It is valid for every view; a
+  less sheared view keeps a few more planes, and detection skips its too-skewed coarse levels (section 6.3). Per-view
+  schedules can follow if needed.
+- **Existing levels with a z factor** are accepted if their shear is at most 1 px per level plane in both axes, and
+  skipped otherwise.
+- **To define:** the stop rule of the schedule. BigDataViewer's proposal stops when the largest side is at most 256,
+  which drives a long scan too far. The proposal also depends on the z voxel size of the input XML.
+- The first levels follow the existing proposal for unequal x and y: it doubles every axis whose voxel size is at most
+  twice the smallest, so a 2:1 ratio (all Shroff views) keeps equal x and y factors.
+
+### 6.2 Each level has its own integer shear
+
+At a level with factors (fx, fy, fz) the shear is `sx x fz / fx` level pixels per level plane (the same for y) and is
+rounded on its own. For View_A:
+
+| Level | Shear in level px | Integer shear | Same in raw px | Leftover, raw px / plane | Skew |
+|---|---|---|---|---|---|
+| (1,1,1) | 13.52 | 14 | 14 | −0.48 | 3° |
+| (2,2,1) | 6.76 | 7 | 14 | −0.48 | 3° |
+| (4,4,1) | 3.38 | 3 | 12 | +1.52 | 10° |
+| (8,8,1) | 1.69 | 2 | 16 | −2.48 | 16° |
+| (16,16,1) | 0.845 | 1 | 16 | −2.48 | 16° |
+| (32,32,2) and coarser | 0.845 | 1 | 16 | −2.48 | 16° |
+
+View_B's levels have 1° to 11°.
+
+**The levels do not nest.** Level (4,4,1) is sheared by 12 raw px per plane, level 0 by 14, so it is not a
+downsampled copy of level 0's canvas. Its level transform (level canvas to level-0 canvas) therefore carries a shear
+term and an extra shift:
+
+`X0 = fx·XL + (n0·fz − fx·nL)·ZL + (fx − 1)/2 + n0·(fz − 1)/2`
+
+plus the per-level canvas offsets of a negative shear; the same for y. It is safest to build it as a composition:
+offset0 · shear(n0) · standard level transform · shear(nL)⁻¹ · offsetL⁻¹.
+
+Fusion (`DownsampleTools.openDownsampled`) and detection (`correctForDownsampling`) already apply the whole level
+transform, and BigDataViewer takes general level transforms.
+
+### 6.3 Skew, and what it means for detection
+
+`tan(skew) = leftover in level px per plane x level pixel size / level plane spacing`. Because the integer shear of a
+level is a multiple of its pixel size, coarser levels are more skewed.
+
+- **Interpolation does not care:** neighbouring planes stay within half a level pixel. Fusion and BigDataViewer use
+  every level.
+- **Detection sees tilted objects.** Positions stay right; the response drops by about 1% for round objects at 16°
+  and about 8% for objects three times longer in z (from the formula of section 8.4; not simulated at these angles).
+- **Skew limit for detection: 20°** (a parameter; about 1.6% loss for round objects, 12% for objects three times
+  longer in z). A level above the limit is not opened for detection: detection opens the coarsest finer level within
+  the limit and averages the remaining factor itself, which keeps that level's skew. More data is read (4x per skipped
+  xy level); the log names the level and the skew. If no level is within the limit, detection runs on the requested
+  level with a warning. That happens only when the plane spacing is close to the pixel size, where level 0 itself can
+  reach about 27°.
+- **If this becomes a problem,** the options are: detect from level 1 or 2 and downsample on the fly; store the
+  coarse levels as a pyramid of the canvas; or detect on a view in which the leftover is removed by a 1-D
+  interpolation along the sheared axis per plane (0° at every level, for any geometry).
+
+### 6.4 Code that reads levels and has to be checked
+
+`DownsampleTools` (`openAndDownsample`, which is where the skew limit goes; `openAtLowestLevel`;
+`availableDownsamplings`), `PatchExtractor` (uses the factors only and has to sample its cubes through the leftover),
+intensity matching (`TileInfo`, `IntensityMatcher`, `IntensityPreview`, `AutoThreshold`, `TransformCoefficients`),
+`NoiseFloor`, `DoGScaleSpace.mergeDuplicates`, `OverlappingRegions`, `SplittingTools`, `DisplayRawImagesPopup`,
+`InteractiveAnisotropy`, `TransformationTools.computeCalibration` (it takes the scale as the column length). In
+BigStitcher-Spark: its own copy of `openAndDownsample` in `SparkInterestPointDetection` (to be replaced by MVR's
+method, so the skew limit exists once) and `ViewUtil.forBestResolution`, which chooses the level from the whole level
+transform and can disagree with MVR's choice from the factors. In BigStitcher: `FastFusionTools`,
+`GroupedViewAggregator`, and the stitching, which scales a shift found on a downsampled level by the factors only.
+
+## 7. The valid region: footprint and masks
+
+**The rule.** A pixel of a view is used only where the view is valid. In fusion that means: a fused pixel is taken
+from a view only where every source pixel that contributes to its interpolation is valid.
+
+**Where it is asked for.** Most planning code receives view setups, sizes and registrations but no loader. So the
+shear is on the view setup (section 3.4), masks belong to the dataset (section 7.3), and one helper gives the valid
+region and the extent of a view. Wrapping loaders contribute the coordinate mapping. For a view without shear and
+without a mask the valid region is its image box, and nothing changes.
+
+### 7.1 The footprint of a sheared view
+
+In the canvas the data region is a staircase: two neighbouring planes at the same position come from raw pixels a
+whole integer shear apart, so near a slanted face the interpolation would read data from one plane and padding from
+the other. The footprint is therefore **the raw box with a border of `|n_level|` pixels on the sheared axis**,
+evaluated analytically (`Masking`, `Blending`) with the integer shear in the transform. For View_A that gives up
+about 0.7% of the width per side. In detection the neighbour test costs `|n_level| + 1` px per slanted face.
+
+### 7.2 The extent of a view
+
+**The footprint is the view's extent, never the canvas box.** The canvas box is not only wasteful; it changes results
+(the weak links of the two-round global optimisation, the map-back model after registration, "move to regular grid",
+BigStitcher-Spark's per-overlap quota).
+
+- **One helper returns (box, affine) per view:** the image box and the identity for an ordinary view, the raw box and
+  the integer shear for a sheared one. The footprint is a parallelepiped, so the existing maths holds.
+- **Overlap tests are exact.** The bounding-box sweep stays as the cheap first pass; the exact test of the two
+  footprints then decides (`ParallelepipedOverlap.intersects`, which exists). It applies to every view, sheared or
+  not, with 1 px of padding so that tiles which only touch keep their pair. It sits inside
+  `SimpleBoundingBoxOverlap.overlaps()`, so that BigStitcher-Spark's matching and solver inherit it.
+- **Sites:** the fused bounding box (`BoundingBoxMaximal`, `BoundingBoxMaximalGroupOverlap`), pair selection
+  (`SimpleBoundingBoxOverlap`), the weak links (`MetaDataWeakLinkCreator`), the interest-point overlap filter
+  (`TransformationTools`: a point counts if it lies inside the other view's footprint), overlap-only detection
+  (`OverlappingRegions`), the views per fusion block (`fusion/blk/Overlap`, `LazyFusionTools`), the map-back,
+  `RegularTranformHelpers`, deconvolution, BigStitcher-Spark (section 12.1).
+- **To define:** what `OverlapDetection.getOverlapInterval` returns for two footprints, whose intersection is not a
+  box.
+
+**Consequences of the canvas size to know.**
+
+- Stored interest point positions are float32: exact to 0.0005 px at View_A's canvas width, 0.016 px at 142,000 px
+  (10,000 planes), 0.125 px at 1.4 million px (100,000 planes).
+- A canvas block of k planes touches a raw range `n x (k − 1)` wider than itself: 64 planes of View_A add 882 px.
+  Flat blocks avoid it, which matters for BigStitcher-Spark's block sizes.
+- Code that only needs pixel values (intensity range, thresholds, previews) reads the raw image below the shear.
+
+### 7.3 Masks
+
+**One mask per view.** A view that has a mask uses it wherever masks are supported; there is no choice per processing
+step. A mask is binary: **valid is 255, invalid is 0**, 8-bit unsigned. A view's mask can be a stored mask, a box set,
+or both (stored AND boxes).
+
+**Stored masks.**
+
+- 3D, or 2D with its plane named (XY, XZ or YZ) and constant along the third axis.
+- Defined on the stored image (the raw stack), at full resolution or a stated downsampling of it. For a sheared view
+  the loader re-indexes the mask exactly as it re-indexes the image.
+- Format: OME-Zarr only, 8-bit unsigned, in a `masks.zarr` next to the XML.
+- Coarser levels are made with AND (a coarse voxel is valid only if every voxel it covers is) and follow the image's
+  pyramid. Levels finer than the mask need no copy; the mask is looked up.
+- Masks will mostly be made outside MVR. **Import** assigns them to views (one for all, per channel, or per view by a
+  file pattern) and copies them into `masks.zarr`, setting every non-zero value to 255 and adding the coarser levels,
+  unless the mask is already there and conforming. Also as a BigStitcher-Spark command.
+
+**Box sets (analytic masks).**
+
+- A set of boxes, each additive or subtractive, each with an optional affine in front of it. Each bound of a box may
+  be open, so a plane range, a strip or a border is a box. No other shapes.
+- Meaning, independent of the order: a pixel is valid if it lies in at least one additive box (or anywhere in the
+  view, if there is none) and in no subtractive box.
+- The affine is for a bounding box drawn in BigDataViewer: it is stored as the box plus the view's registration at
+  that moment, so it stays on the data when the view is registered again.
+- Box sets are defined in raw-stack coordinates, as stored masks are.
+- Made inside MVR; they wait in memory and are written when the dataset is saved, as do 2D masks made in MVR.
+
+**In the XML.** Masks are defined once and assigned to views; "all views" or "channel 1" is one definition with many
+assignments. A stored mask must fit the raw size of every view it is assigned to. Assignments are per view (setup and
+timepoint), not a product of two run lists.
+
+**How a mask is evaluated.**
+
+- A box set is rendered lazily into an 8-bit block on the pixel grid and then treated like a stored mask. Evaluating
+  each box analytically would be wrong where two additive boxes touch and next to a subtractive box.
+- **8 bit, without interpolation:** for a binary mask, "all contributing source pixels are valid" is the minimum over
+  the 2 x 2 x 2 cell the position falls into. The mask block is eroded once by that cell minimum and the transformed
+  mask is a plain lookup. With nearest-neighbour fusion only the sampled pixel's value counts.
+- The lookup uses the same positions as the image interpolation, and the mask is border-extended like the image.
+- Before the masks are combined, 255 is mapped to 1 (the combiners test for 1, and 255 is −1 as a Java byte).
+- Used through its own affine, a coarse mask's edge loses up to one mask voxel.
+
+**Dataset copies carry masks.** Every place that rebuilds a dataset by hand would otherwise drop them silently:
+`SplittingTools`, `Switch_Attributes`, `SpimData2Tools`, BigStitcher-Spark's `Filter_Views`, `SplitDatasets` and
+`DefineDataset`, BigStitcher's `SelectIlluminationPopup`. A resave to another location copies `masks.zarr`.
+
+**To define at implementation:** the life cycle of `masks.zarr` (ids to groups, replacing and deleting a mask,
+concurrent writes from Spark, an XML that lists a mask whose data is gone, older versions that drop the section on
+save); a marker that makes "conforming" checkable without reading the mask; the Zarr version and dimensionality (MVR
+reads and writes no 2D OME-Zarr today); the min-downsampling operator (new code); masks for on-the-fly halving
+(section 8.2); one mask shared by views with different pyramids; masks on split views; what happens to interest
+points already stored in a region that is masked later; the mask in the detection label string.
+
+**Creation tools.** First: a bounding box in BigDataViewer, added as an additive or subtractive box to the selected
+views. Later: interval or plane range by numbers, an intensity threshold, drawing, combining masks, more than one
+mask per view.
+
+## 8. Detection
+
+### 8.1 What both detections do with a mask
+
+The DoG and the scale-space DoG handle a mask in the same two steps, and both exist in the code today, though no
+caller and no test uses them:
+
+1. **Weighted blur** (`LazyWeightedGauss`): every Gaussian is computed from valid pixels only and renormalised.
+2. **Rejection** (`DoGImgLib2.findPeaks`): a candidate is dropped if the mask is 0 at its centre or at any of its
+   direct neighbours.
+
+There is one mask handling and no simple-versus-advanced option. Rejection alone would not be enough: on a
+zero-padded canvas the step from background to padding gives a DoG ridge about one sigma inside the data, with the
+sign of bright spots and about 0.22 times the step in height.
+
+**Made cheap per block.** A block whose mask, including the kernel halo, is entirely valid uses the plain Gauss; a
+block that is entirely invalid is skipped; only blocks crossed by the border use the weighted blur. For this the mask
+counts as valid beyond the image (the image is mirror-extended there), and in the scale space the criterion covers the
+halos of all finer octaves. With a given intensity range, the result away from the border is identical to a detection
+without a mask.
+
+**Wiring.** The mask is passed through every driver: `DoG` and `ScaleSpace` including their region paths, the
+interactive previews, and BigStitcher-Spark's detection. The intensity range is computed inside the valid region for
+both detections.
+
+### 8.2 Other code that reads pixels during detection
+
+- **Noise-floor threshold:** it draws its sample cells from the valid region and uses the masked blur.
+- **Intensity range** in the region path and in the previews: from valid pixels.
+- **Localization:** the mask is tested again after the fit has moved a peak.
+- **Intensity attribute of a point:** read from valid pixels.
+- **On-the-fly halving** uses a centred 3-tap kernel, so the mask is ANDed over the same taps per step.
+- **BigStitcher-Spark's `--medianFilter`:** refused with a mask, or masked. **To define.**
+- **CUDA:** not used when a mask is given.
+- **Embedding patches** (`PatchExtractor`): a sample outside the valid region counts as "no data", as a sample outside
+  the image does today.
+
+### 8.3 Detection walks z slabs, not the canvas
+
+The peak search and the block lists run over regions that cover the footprint: slabs of a few planes, each with its
+own tight box (32 planes of View_A: 2,482 px wide, 82% data). This needs a general region source (today
+`InterestPointParameters.regions` is typed for overlap-only detection) and has to be combined with overlap-only
+detection, whose regions for a sheared view would otherwise be mostly empty boxes.
+
+### 8.4 The effect of the leftover shear
+
+Simulated with MVR's DoG (blobs of lateral sigma 2 px, matched filter, leftover 0.5 px per plane, the worst case):
+
+| Blob height (sigma in planes) | Found | Response vs. no shear | Mean x error (px) |
+|---|---|---|---|
+| 1.1 | 24 of 24 | 0.991 | 0.025 |
+| 3.0 | 24 of 24 | 0.930 | 0.009 |
+| 6.0 | 24 of 24 (26 detections) | 0.781 | 0.009 |
+
+Positions are unbiased. The response is about `1 / sqrt( 1 + q² / 4 )` with `q = leftover x blob height in planes /
+blob width in px`. With a shear in both x and y the leftover can reach 0.71 px per plane diagonally, which roughly
+doubles the loss. The threshold needs no special handling.
+
+## 9. Fusion
+
+### 9.1 What the valid region does per fusion type (block-based affine fusion)
+
+| Fusion type | Sheared view | Stored mask or box set |
+|---|---|---|
+| Average | footprint as 0/1 weight | mask as 0/1 weight |
+| Average with blending | ramp at the footprint, analytic | not offered (see below) |
+| Closest pixel wins, deepest inside wins | the view never wins outside its footprint | the view never wins where its mask is 0 |
+| First / last tile wins, max intensity | footprint is the mask | mask ANDed with the box mask |
+| Content-based types | **to define** | **to define** (their weights blur an unmasked image) |
+
+- **Blending towards an arbitrary mask edge is deferred** (it needs a distance to the mask edge). There is no hard
+  step as a fallback. "Average with blending" is the default fusion type of the dialog, of "display fused" and of
+  BigStitcher-Spark, so for views with a stored mask or a box set the dialog and BigStitcher-Spark **fall back to
+  plain average with a message**; an explicit request for blending is an error. Sheared views without a mask blend
+  normally.
+- The blending range is derived from the canvas transform and then evaluated on the raw box (the existing conversion
+  assumes a rigid transform times a scaling).
+
+### 9.2 Two "wins" rules
+
+**Closest-pixel-wins stays exactly as it is.** Nothing changes for existing fusions.
+
+**"Deepest inside its own view wins" is added as a second rule**, meant for sheared tiles.
+
+- **Weight:** the existing analytic `Blending` weight with the blending range set to half the view size per axis, so
+  that it never saturates. For a sheared view it is evaluated on the raw box with the integer shear in the transform.
+- **Combination:** validity comes from the mask; the weight only ranks. The largest weight wins, and a valid pixel
+  with weight 0 still wins if it is alone. (The weight is exactly 0 on a view's outermost pixel layer.)
+- **One rule per fusion run.** The two rules rank by quantities that cannot be compared. A run that mixes sheared and
+  unsheared views uses "deepest inside". Both rules take validity from the footprint and the masks.
+- **Names.** The dialog keeps "Pixel Closest To Its Tile Center Wins" (macros record that text) and gets a second
+  entry that says what it is for, such as "Pixel Deepest Inside Its View Wins (sheared views)". BigStitcher-Spark keeps
+  `CLOSEST_PIXEL_WINS` and gets a second constant.
+- **When sheared views are selected,** the dialog preselects "deepest inside". Closest-pixel-wins is still allowed but
+  logs a warning; BigStitcher-Spark logs the same.
+
+**Why two rules.** A deskewed stack is a parallelepiped. No distance to a centre, in any frame, puts the seam parallel
+to its faces for all arrangements; "deepest inside" does, but has weaknesses of its own:
+
+| Tiles | Closest pixel wins | Deepest inside |
+|---|---|---|
+| side by side | mid-overlap | mid-overlap |
+| continued along the scan | cuts the overlap at an angle: over most of the field the hand-over sits on the first or last plane of one stack | mid-overlap, parallel to the image planes |
+| stacked in layers | mid-overlap | inside the overlap, but sloped along the scan |
+| registered a few planes apart | unaffected | near the top and bottom faces the seam leaves mid-overlap by tens of pixels |
+| of different size | can put the seam on a tile border | the smaller tile wins most of the overlap |
+
+**Remembered fallback.** A soft minimum of the per-axis distances (1 / sum of 1 / distance to the nearest face per
+axis) keeps the seam near mid-overlap for layers and for tiles of different size. It does not help near the top and
+bottom faces. It needs a new analytic weight.
+
+### 9.3 Thin-plate-spline fusion
+
+It gets the same things in its own weight functions: the valid region looked up at the source position, "deepest
+inside" next to its own closest-pixel rule, and a tighter choice of views per block. Its blending function needs
+handling of degenerate dimensions. It is not available for sheared data in the first version (section 4).
+
+### 9.4 Intensity coefficients in the fusion
+
+Coefficients are applied to source blocks before the transform, with a per-axis scale over the opened level. A sheared
+view needs its own lookup there (a per-plane integer offset and the raw level's size), in the affine fusion, the
+thin-plate-spline fusion and the previews.
+
+## 10. Intensity matching
+
+Nothing changes for views without shear and without masks.
+
+1. **Only valid pixels are matched.** A sample pair is used only where both views are valid. Sampling is
+   nearest-neighbour, so only the sampled pixel's mask value counts. A tissue mask does properly what the foreground
+   thresholds try to do, and both can be used together.
+2. **The coefficient grid lies over the raw stack,** not the canvas. `TileInfo` then needs two transforms: canvas to
+   world for sampling, raw to world for the grid. The stored coefficients keep their format.
+3. **Pairs of views** come from the footprints with the exact test. Pairs of coefficient cells and the sampling
+   interval need a bound as well; today they come from world bounding boxes, which for slanted cells of a long scan
+   are far too large.
+4. **Bleaching uses the footprint only by default;** an option lets masks count too. The option is stored per view
+   with the coefficients, because the fusion rebuilds the bleaching count from them, and the count is computed in
+   three places that must agree (matcher, fusion, preview).
+5. **Thresholds, backgrounds and medians** are estimated from valid pixels, on the raw image below the shear.
+
+The old intensity correction is already gone (commit `aebc17477`); nothing is to be done there. BigStitcher-Spark's
+intensity commands on its current branch have their own pair loop, no bleaching and no "only above threshold" option;
+they need their own changes.
+
+## 11. BigDataViewer
+
+**What exists.** BigDataViewer 10.6.12, the version MVR uses, has masked sources (`Source.getMaskedSource`,
+`getInterpolatedMaskedSource`) and an alpha-weighted projector that combines overlapping sources weighted by their
+masks. Nothing reads a mask from a dataset. The explorer does not use masked sources today; only the standalone
+intensity viewer does.
+
+**How it is built.** The explorer recognises its sources only as `TransformedSource` around `AbstractSpimSource`, so
+masks are supplied by subclasses of `SpimSource` / `VolatileSpimSource` that override the two masked getters,
+installed when the viewer is created. Wrapping the sources does not work. The modes need a projector that normalises
+within a fusion group and adds across groups, so that two channels are not averaged into half brightness.
+
+**A small "BDV properties" window** holds the display settings:
+
+- **Display mode:** sum (default), average, average with blending, closest pixel wins, deepest inside, first tile
+  wins, last tile wins. A view's mask is applied when it has one; without masks the valid region is the image box and
+  the modes work all the same. Max intensity and content-based weights are not available this way. The blending mode
+  follows the fusion: it is not available while a view with a stored mask or a box set is shown.
+- **Show masks:** the mask as a source of its own, in a colour.
+- **Colours:** gray or coloured, with the colour scheme (today a hidden toggle on the key C, which keeps working).
+- **Intensity correction preview:** on or off, and "only above threshold" (the existing setting: voxels below the
+  foreground threshold stored with a view's coefficients are left unchanged).
+
+**Scope of the first version.** MVR's explorer; reconciled with BigDataViewer's own Sum / Avg / Custom switch; the
+"wins" modes decided among the views shown and on analytic validity only; following registration changes. BigStitcher
+builds its own viewer, with a maximum projector as its default, its own colour mode and its own save; it gets the
+display modes when it is ported to MVR 11.
+
+**Not built:** an on-the-fly fusion inside BigDataViewer. "Display fused" already fuses lazily with the block-based
+fusion, in single-plane blocks, at one fixed resolution, into an ImageJ window.
+
+## 12. The other repositories
+
+### 12.1 BigStitcher-Spark
+
+It does not simply inherit; these parts are its own code and change:
+
+| Part | Change |
+|---|---|
+| `resave` | Takes the shear; builds the wrapped loader, sizes, voxel size and calibration (section 5). |
+| `detect-interestpoints` | Uses MVR's `openAndDownsample`, passes masks, drops blocks outside the footprint before creating tasks, quota from the footprint. |
+| `affine-fusion` | Views per block (`OverlappingViews`) and prefetch (`OverlappingBlocks`, `ViewUtil`) from the footprint; the second "wins" constant; the blending fallback. |
+| `affine-fusion --masks` | The existing coverage output is renamed and uses the footprint and the views' masks. |
+| `split-images` | Refuses sheared datasets; carries masks. |
+| `filter-views`, `define-dataset` | Carry masks. |
+| `match-intensities`, `solve-intensities` | Own pair loop: exact pairs, valid pixels, the bleaching option. |
+| `solver` | Weak links and map-back from the footprint. |
+| `screenshot` | Framing and display range from the footprint. |
+| `nonrigid-fusion` | Dropped (section 13). |
+| `stitching` | Depends on BigStitcher (section 12.2). |
+| `clear-registrations`, `apply-transformation` | Keep working with the combined calibration entry; a mirror is not applied in the pixel frame of a sheared view. |
+
+Matching and the solver's pair selection inherit the exact overlap test through `SimpleBoundingBoxOverlap`. The fused
+bounding box inherits through MVR.
+
+### 12.2 BigStitcher
+
+- Its "(De-)Skew Images" action is removed.
+- It has to build against MVR 11 (its master pins MVR 9.1.0).
+- **Stitching:** phase correlation is not expected to work well on sheared volumes; sheared tiles are aligned with
+  interest points. The **cross correlation of a candidate shift is changed to use only image content**, that is,
+  pixels inside the valid region of both images (`PhaseCorrelationPeak2.calculateCrossCorr`). This also benefits
+  ordinary datasets with masks.
+- It uses the old fusion package in two places that need a port (section 13.3).
+- Its own viewer, colour mode and save get the display modes and masks when it is ported.
+- Its stitching scales a shift found on a downsampled level by the factors only and has to respect a level's shear
+  term, or stay on levels whose integer shears nest.
+
+## 13. Step 1: removing the old fusion code
+
+### 13.1 What goes
+
+- The old virtual fusion: `FusionTools.fuseVirtual` and `process/fusion/transformed` (about 4,800 lines).
+- The old non-rigid fusion: `process/fusion/transformed/nonrigid` (about 3,300 lines), `LazyNonRigidFusion`, and
+  `LazyAffineFusion`, which is already unused.
+- With the non-rigid fusion: the non-rigid option of the fusion and deconvolution dialogs and their listeners,
+  `NonRigidParametersGUI`, `VisualizeNonRigid` and its menu entries in MVR and BigStitcher, the non-rigid parts of
+  `MultiResolutionTools`, the action history's `nonrigid-fusion` recipe, and BigStitcher-Spark's `SparkNonRigidFusion`
+  with its registry entry, install scripts, README and command-list test. There is no simple wrapper around the
+  thin-plate-spline fusion that could replace that command.
+- **To define:** what an old action history with a non-rigid fusion renders afterwards.
+
+### 13.2 What stays or moves
+
+`FusionTools` is also a collection of helpers that everything uses; only its virtual-fusion parts go.
+`LazyFusionTools` is used by the block-based fusion itself. `NumericAffineTransform3D` is used by the explorer's
+fly-through. The helpers `TransformVirtual.scaleBoundingBox`, `adjustAllTransforms` and `scaleTransform` move to a
+class that stays. `MultiResolutionTools` keeps its volatile helpers.
+
+**The few old classes that BigStitcher uses stay in MVR until BigStitcher is ported and released.** Otherwise
+BigStitcher-Spark's `stitching` would break at run time: it runs BigStitcher's phase correlation from the released
+BigStitcher jar, nothing fails to compile, and no test runs the command.
+
+### 13.3 The ports
+
+**First piece: a public per-view interface in `fusion/blk`.** Today the block-based fusion only returns one finished
+fused image, and its building blocks are not public. The interface gives, for any image plus affine: the transformed
+image with an outside value and a minimum, a weight, and a mask; plus a combiner that sums. It serves every port
+below and the viewer display modes.
+
+| User of the old code | Port |
+|---|---|
+| Deconvolution input (`ProcessInputImages`, the `FusedNonZero*` classes used by the default initialisation, `NormalizingRandomAccessibleInterval`) | Per view: an image that is at least 1 inside and exactly 0 outside, two blending weights (one with a negative border), their sum across a group, the caching choices of the dialog, the models for the PSFs. |
+| Quality estimate (`FRCTools.fuseRAIs`) | Fuses computed images through the per-view interface. |
+| Automatic bounding box (`BoundingBoxMinFilterThreshold`) | One call, replaced by the block-based fusion. |
+| Interactive preview of grouped views (`DifferenceOfGUI`) | One call, replaced by the block-based fusion. Detection itself never fuses a group. |
+| BigStitcher: the phase-correlation blending class and `openVirtuallyFused`, the renderer of its stitching | Ported in BigStitcher, on the per-view interface. |
+
+"Display fused" needs no port; it already uses the block-based fusion.
+
+**After the ports,** the features that only fuse support sheared and masked views through the shared interface. The
+quality estimate (it computes on the opened view) and the PSFs refuse sheared and masked views at first.
+
+### 13.4 Testing
+
+No enabled test runs any of the code that is removed or ported, so the existing suite cannot show that results are
+unchanged. **Every port gets a comparison of old and new output, written before the old code is deleted.** Results
+cannot be bit-identical (the old blending uses a 1001-entry lookup, the new one 30 entries), so the comparison allows
+a tolerance. Six example classes in MVR's test tree use the old code and are removed or ported with it;
+BigStitcher-Spark builds against MVR's tests jar.
+
+## 14. Deferred, and alternatives kept in mind
+
+| Item | When |
+|---|---|
+| Blending towards an arbitrary mask edge | Later, done properly (distance to the mask edge). |
+| Splitting sheared views, and the thin-plate-spline fusion on sheared data | Later, with its own design: the tile offset (x0 + n·z0), points assigned in raw coordinates, thin tiles (a 512 x 512 x 256 tile of View_A is 12.5% data), and a whole-view canvas for the thin-plate-spline fusion with landmarks in that frame. |
+| Thin-plate-spline fusion in the GUI with an interactive preview | After everything else; the preview does not exist yet. |
+| A non-rigid fusion from correspondences, without splitting | If needed; a thin-plate spline cannot take thousands of noisy correspondences as they are. |
+| Wrapping an already chunked dataset in place | If ever needed (section 5.3). |
+| Per-view pyramid schedules | If the common schedule is not enough. |
+| Converting interest points in a shear resave | If needed; it is exact. |
+| Soft minimum for "deepest inside" | If its seams cause issues (section 9.2). |
+| Coarse levels stored as a pyramid of the canvas; detection on a leftover-corrected view | If detection at coarse levels becomes a problem (section 6.3). |
+| Phase correlation on sheared tiles | Not planned; interest points are used. |
+| More mask tools, more than one mask per view, masks narrowing the overlap tests | Later. |
+
+## 15. Open
+
+- **VIPS-LICONN details:** whether its layers are stacked straight up or offset along the scan, and whether the
+  lasered surface of a layer is worse than the rest of it. If the layers are offset so that the slanted stacks line
+  up, the seam between layers is flat with either rule.
+- **The items marked "to define"** in sections 4, 5, 6, 7, 8, 9 and 13 are settled when that part is implemented.
