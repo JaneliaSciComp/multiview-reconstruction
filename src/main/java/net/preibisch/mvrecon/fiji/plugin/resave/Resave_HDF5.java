@@ -64,6 +64,16 @@ public class Resave_HDF5 implements PlugIn
 		if ( !xml.queryXML( "Resaving as HDF5", "Resave", true, true, true, true, true ) )
 			return;
 
+		// sheared (stage-scanned) views: BigDataViewer's writer would save the canvas instead of the raw stacks
+		final String sheared = ShearResave.refuseSheared(
+				xml.getData(), SpimData2.getAllViewIdsSorted( xml.getData(), xml.getViewSetupsToProcess(), xml.getTimePointsToProcess() ), "Resaving as HDF5 with BigDataViewer's writer" );
+
+		if ( sheared != null )
+		{
+			IOFunctions.println( sheared );
+			return;
+		}
+
 		// load all dimensions if they are not known (required for estimating the mipmap layout)
 		if ( loadDimensions( xml.getData(), xml.getViewSetupsToProcess() ) )
 		{

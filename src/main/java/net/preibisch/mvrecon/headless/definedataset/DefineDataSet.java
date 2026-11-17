@@ -30,6 +30,7 @@ import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import mpicbg.spim.data.sequence.VoxelDimensions;
 import net.imglib2.realtransform.AffineTransform3D;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -61,11 +62,9 @@ public class DefineDataSet
 				final double calY = voxelSize.dimension( 1 ) / minResolution;
 				final double calZ = voxelSize.dimension( 2 ) / minResolution;
 
-				final AffineTransform3D m = new AffineTransform3D();
-				m.set( calX, 0.0f, 0.0f, 0.0f,
-						0.0f, calY, 0.0f, 0.0f,
-						0.0f, 0.0f, calZ, 0.0f );
-				final ViewTransform vt = new ViewTransformAffine( "calibration", m );
+				// the scaling to isotropic resolution (for a sheared view: times the leftover shear, see ViewCalibration)
+				final AffineTransform3D m = ViewCalibration.matrix( viewDescription.getViewSetup(), calX, calY, calZ );
+				final ViewTransform vt = new ViewTransformAffine( ViewCalibration.NAME, m );
 				viewRegistration.preconcatenateTransform( vt );
 
 				viewRegistrationList.put( viewRegistration, viewRegistration );

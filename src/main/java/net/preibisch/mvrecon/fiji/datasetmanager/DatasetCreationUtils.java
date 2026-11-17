@@ -38,6 +38,7 @@ import mpicbg.spim.data.sequence.ViewSetup;
 import mpicbg.spim.data.sequence.VoxelDimensions;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
 
 public class DatasetCreationUtils
 {
@@ -63,12 +64,10 @@ public class DatasetCreationUtils
 				final double calY = voxelSize.dimension( 1 ) / minResolution;
 				final double calZ = voxelSize.dimension( 2 ) / minResolution;
 	
-				// 1st view transform: calibration := scaling to isotropic resolution (units of length -> minResolution) 
-				final AffineTransform3D m = new AffineTransform3D();
-				m.set(  calX, 0.0f, 0.0f, 0.0f,
-						0.0f, calY, 0.0f, 0.0f,
-						0.0f, 0.0f, calZ, 0.0f );
-				final ViewTransform vt = new ViewTransformAffine( "calibration", m );
+				// 1st view transform: calibration := scaling to isotropic resolution (units of length -> minResolution)
+				// (for a sheared view: times the leftover shear, see ViewCalibration)
+				final AffineTransform3D m = ViewCalibration.matrix( viewDescription.getViewSetup(), calX, calY, calZ );
+				final ViewTransform vt = new ViewTransformAffine( ViewCalibration.NAME, m );
 				viewRegistration.preconcatenateTransform( vt );
 	
 				// 2nd view transform: translation to tile location (Tile has physical unit locations -> we transform to minResolution units)

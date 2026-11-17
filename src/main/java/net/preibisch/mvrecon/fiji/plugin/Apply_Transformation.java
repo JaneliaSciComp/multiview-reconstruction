@@ -66,6 +66,7 @@ import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxBigDataViewer;
 import net.preibisch.mvrecon.vecmath.Transform3D;
 
@@ -787,34 +788,48 @@ public class Apply_Transformation implements PlugIn
 		vr.preconcatenateTransform( vt );
 	}
 	
+	/**
+	 * Resets the transformations of a view to its calibration: the scaling to isotropic resolution, and for a sheared
+	 * (stage-scanned) view the leftover shear with it ({@link ViewCalibration}).
+	 *
+	 * @param spimData - the dataset
+	 * @param viewId - the view
+	 * @param minResolution - the smallest voxel size of the dataset, in the unit of the voxel sizes
+	 */
 	public static void setModelToCalibration( final SpimData spimData, final ViewId viewId, final double minResolution )
 	{
-		setModelToIdentity( spimData, viewId );
-		
 		final ViewRegistrations viewRegistrations = spimData.getViewRegistrations();
 		final ViewRegistration r = viewRegistrations.getViewRegistration( viewId );
-		
-		final ViewDescription viewDescription = spimData.getSequenceDescription().getViewDescription( 
+
+		// remove any existing transforms (without the warning of setModelToIdentity, the calibration is put back)
+		r.identity();
+
+		final ViewDescription viewDescription = spimData.getSequenceDescription().getViewDescription(
 				viewId.getTimePointId(), viewId.getViewSetupId() );
 
 		VoxelDimensions voxelSize = ViewSetupUtils.getVoxelSizeOrLoad( viewDescription.getViewSetup(), viewDescription.getTimePoint(), spimData.getSequenceDescription().getImgLoader() );
-		final double calX = voxelSize.dimension( 0 ) / minResolution;
-		final double calY = voxelSize.dimension( 1 ) / minResolution;
-		final double calZ = voxelSize.dimension( 2 ) / minResolution;
-		
-		final AffineTransform3D m = new AffineTransform3D();
-		m.set( calX, 0.0f, 0.0f, 0.0f, 
-			   0.0f, calY, 0.0f, 0.0f,
-			   0.0f, 0.0f, calZ, 0.0f );
-		final ViewTransform vt = new ViewTransformAffine( "calibration", m );
-		r.preconcatenateTransform( vt );
+
+		r.preconcatenateTransform( ViewCalibration.transform( viewDescription.getViewSetup(), voxelSize, minResolution ) );
 	}
 
+	/**
+	 * Removes all transformations of a view, the calibration included. For a sheared (stage-scanned) view this removes
+	 * the leftover shear as well, which is part of its calibration: a warning is logged, the action is not blocked.
+	 *
+	 * @param spimData - the dataset
+	 * @param viewId - the view
+	 */
 	public static void setModelToIdentity( final SpimData spimData, final ViewId viewId )
 	{
 		final ViewRegistrations viewRegistrations = spimData.getViewRegistrations();
 		final ViewRegistration r = viewRegistrations.getViewRegistration( viewId );
 		r.identity();
+
+		final String warning = ViewCalibration.leftoverWarning(
+				spimData.getSequenceDescription().getViewSetups().get( viewId.getViewSetupId() ), viewId, "'Identity transform'" );
+
+		if ( warning != null )
+			IOFunctions.println( warning );
 	}
 
 	public static void applyAxis( final SpimData data )

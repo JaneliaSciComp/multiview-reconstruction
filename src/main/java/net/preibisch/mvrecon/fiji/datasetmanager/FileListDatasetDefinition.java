@@ -1340,7 +1340,12 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 			if ( n5params == null )
 				return null;
 
+			// (the dialog above also asks for the shear of stage-scanned stacks, which the resave then applies)
 			data = Resave_N5Api.resaveN5( data, viewIds, n5params, false );
+
+			// re-saving was refused, cancelled or failed, the reason is in the log
+			if ( data == null )
+				return null;
 
 			IOFunctions.println( "(" + new Date(  System.currentTimeMillis() ) + "): " + formatString +" resave finished." );
 		}

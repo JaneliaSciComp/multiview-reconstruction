@@ -169,6 +169,15 @@ public class Generic_Resave_HDF5 implements PlugIn
 			throw new RuntimeException( e );
 		}
 
+		// sheared (stage-scanned) views: this writer would save the canvas instead of the raw stacks
+		final String sheared = ShearResave.refuseSheared( spimData, null, "Resaving as HDF5 with BigDataViewer's writer" );
+
+		if ( sheared != null )
+		{
+			IOFunctions.println( sheared );
+			return;
+		}
+
 		final Map< Integer, ExportMipmapInfo > perSetupExportMipmapInfo = ProposeMipmaps.proposeMipmaps( spimData.getSequenceDescription() );
 
 		final int firstviewSetupId = spimData.getSequenceDescription().getViewSetupsOrdered().get( 0 ).getId();
@@ -234,8 +243,20 @@ public class Generic_Resave_HDF5 implements PlugIn
 		}
 	}
 
+	/**
+	 * Writes the images of the dataset with BigDataViewer's HDF5 writer, as the image loader serves them.
+	 *
+	 * @throws IllegalArgumentException for a dataset with sheared (stage-scanned) views: their served image is the
+	 *         re-indexed, zero-padded canvas, which must never be saved ({@link ShearResave#refuseSheared}); only
+	 *         {@link Resave_N5Api} saves their raw stacks
+	 */
 	public static void writeHDF5( final AbstractSpimData< ? > spimData, final ParametersResaveHDF5 params, final ProgressWriter progressWriter )
 	{
+		final String sheared = ShearResave.refuseSheared( spimData, null, "Resaving as HDF5 with BigDataViewer's writer" );
+
+		if ( sheared != null )
+			throw new IllegalArgumentException( sheared );
+
 		Map< Integer, ExportMipmapInfo > perSetupExportMipmapInfo = getPerSetupExportMipmapInfo( spimData, params );
 		final ArrayList< Partition > partitions = getPartitions( spimData, params );
 		AbstractSequenceDescription< ?, ?, ? > seq = spimData.getSequenceDescription();

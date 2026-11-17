@@ -35,6 +35,9 @@ import net.preibisch.mvrecon.fiji.plugin.queryXML.GenericLoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.plugin.queryXML.LoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.registration.ViewRegistrations;
 import mpicbg.spim.data.registration.ViewTransform;
@@ -230,6 +233,37 @@ public class Duplicate_Transformation implements PlugIn
 		return transformation;
 	}
 
+	/**
+	 * The warning for duplicating the calibration of a view to a view that is sheared differently (one of them is a
+	 * sheared, i.e. stage-scanned, view and the other is not, or their leftover shears or canvas offsets differ): the
+	 * calibration holds the leftover shear ({@link ViewCalibration}), which is then the one of the source. The
+	 * duplication is not blocked.
+	 *
+	 * @param transformations - which transformations are duplicated: 0 = all (replacing those of the target), n &gt; 0 =
+	 * 		the latest n (added to those of the target)
+	 * @param numSourceTransformations - the number of transformations of the source view
+	 * @param source - the view setup of the source view
+	 * @param target - the view setup of the target view
+	 * @param targetViewId - the target view (for the message)
+	 * @return the warning, or null if the calibration is not duplicated or both views are sheared alike
+	 */
+	public static String differentShearWarning( final int transformations, final int numSourceTransformations, final BasicViewSetup source, final BasicViewSetup target, final ViewId targetViewId )
+	{
+		// the oldest transformation of the source, its calibration, is among the duplicated ones
+		final boolean calibrationDuplicated = transformations == 0 || transformations >= numSourceTransformations;
+
+		if ( !calibrationDuplicated || ViewCalibration.sameShear( source, target ) )
+			return null;
+
+		if ( Shear.isSheared( target ) )
+			return ViewCalibration.leftoverWarning( target, targetViewId, "'Duplicate Transformations' from view setup " + source.getId() + ", which " + ( Shear.isSheared( source ) ? "has another shear," : "is not sheared," ) );
+		else
+			return "WARNING: 'Duplicate Transformations' copies the calibration of the sheared (stage-scanned) view setup " + source.getId() + " to view setup " + target.getId() +
+					( targetViewId == null ? "" : " (timepoint " + targetViewId.getTimePointId() + ")" ) +
+					", which is not sheared: the leftover shear in it does not belong there. Reset the calibration of the target view" +
+					" ('Apply Transformation' on top of 'Calibration (removes any existing transforms)').";
+	}
+
 	protected void duplicateTransformations( final int transformations, final ViewId sourceViewId, final ViewId targetViewId, final SpimData2 spimData )
 	{
 		final ViewDescription sourceVD = spimData.getSequenceDescription().getViewDescription( 
@@ -260,7 +294,13 @@ public class Duplicate_Transformation implements PlugIn
 		
 		final ViewRegistration vrSource = viewRegistrations.getViewRegistration( sourceViewId );
 		final ViewRegistration vrTarget = viewRegistrations.getViewRegistration( targetViewId );
-		
+
+		// the calibration of a sheared view holds its leftover shear: copied to a view with another shear it is wrong there
+		final String warning = differentShearWarning( transformations, vrSource.getTransformList().size(), sourceVS, targetVS, targetViewId );
+
+		if ( warning != null )
+			IOFunctions.println( warning );
+
 		// reset the transformation and add all
 		if ( transformations == 0 )
 		{

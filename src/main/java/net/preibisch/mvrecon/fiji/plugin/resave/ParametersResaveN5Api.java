@@ -25,9 +25,12 @@ package net.preibisch.mvrecon.fiji.plugin.resave;
 import java.awt.Color;
 import java.awt.Font;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -41,6 +44,7 @@ import mpicbg.spim.data.sequence.ViewSetup;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.plugin.util.PluginHelper;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.n5api.N5ApiTools;
 import util.URITools;
 
@@ -87,6 +91,38 @@ public class ParametersResaveN5Api
 	 */
 	public boolean interactive = false;
 
+	/**
+	 * Sheared (stage-scanned) stacks: the nominal shear (sx, sy) per view setup id, in raw pixels of that axis per
+	 * plane; raw pixel (x, y, z) belongs at (x + sx * z, y + sy * z). A view setup without an entry, or with (0, 0), is
+	 * not sheared; null or empty (default) is an ordinary resave. The raw stacks are saved as they are and the new
+	 * dataset serves them re-indexed, see {@link ShearResave}. A view setup that is sheared already keeps its shear
+	 * (its raw stack is saved again); an entry that would change it is refused.
+	 */
+	public Map< Integer, double[] > shear = null;
+
+	/**
+	 * Sheared stacks: the plane spacing along the optical axis per view setup id (stage step x cos of the angle between
+	 * scan direction and optical axis), in the unit of the voxel size. It becomes the z voxel size of a view setup that
+	 * gets a shear in this resave; without an entry (or null, default) the z voxel size is kept.
+	 */
+	public Map< Integer, Double > planeSpacing = null;
+
+	/**
+	 * Sheared stacks: interest points (with correspondences and embeddings), point spread functions, bounding boxes and
+	 * stitching results are not carried over for views that become sheared ({@link ShearResave#existingContent}). If
+	 * such content exists, the resave is refused unless this is true (default false); with parameters from the dialog
+	 * and a display the user is asked instead.
+	 */
+	public boolean dropExistingContent = false;
+
+	public static String[] shearChoices = new String[] { "Not sheared", "Shear in pixels per plane ...", "Stage step and angle ..." };
+	public static String[] shearAxisChoices = new String[] { "x", "y" };
+
+	public static boolean defaultShearPerAngle = false;
+	public static double defaultShearX = 0, defaultShearY = 0, defaultPlaneSpacing = 0;
+	public static double defaultStageStep = 1, defaultScanAngle = 45;
+	public static int defaultShearAxis = 0;
+
 	public static URI createN5URIfromXMLURI( final URI xmlURI )
 	{
 		final String uriString = URITools.fromURI( xmlURI );
@@ -126,7 +162,8 @@ public class ParametersResaveN5Api
 		final ParametersResaveN5Api n5params = new ParametersResaveN5Api();
 		n5params.interactive = true;
 
-		final Map< Integer, ExportMipmapInfo > perSetupExportMipmapInfo = Resave_HDF5.proposeMipmaps( setupsToProcess ); //xml.getViewSetupsToProcess() );
+		// what was proposed so far, unless view setups are sheared (stage-scanned) already: then z joins late, see ShearPyramid
+		final Map< Integer, ExportMipmapInfo > perSetupExportMipmapInfo = ShearPyramid.proposeMipmaps( setupsToProcess ); //xml.getViewSetupsToProcess() );
 		final int firstviewSetupId = setupsToProcess.iterator().next().getId();// xml.getData().getSequenceDescription().getViewSetupsOrdered().get( 0 ).getId();
 		final ExportMipmapInfo autoMipmapSettings = perSetupExportMipmapInfo.get( firstviewSetupId );
 
@@ -139,13 +176,20 @@ public class ParametersResaveN5Api
 				row[ 1 ] = ParametersResaveN5Api.defaultBlockSizeXY;
 		}
 
-		final long[] maxDimensions = setupsToProcess.iterator().next().getSize().dimensionsAsLongArray();
+		// the images that are saved (for a view setup that is sheared already its raw stack, not the canvas)
+		final long[] maxDimensions = N5ApiTools.rawDimensions( setupsToProcess.iterator().next() );
 
 		setupsToProcess.forEach( viewSetup ->
 		{
+			final long[] dimensions = N5ApiTools.rawDimensions( viewSetup );
+
 			for ( int d = 0; d < maxDimensions.length; ++d )
-				maxDimensions[ d ] = Math.max( maxDimensions[ d ], viewSetup.getSize().dimension( d ) );
+				maxDimensions[ d ] = Math.max( maxDimensions[ d ], dimensions[ d ] );
 		} );
+
+		// sheared (stage-scanned) stacks: the view setups that can get a shear in this resave, those that have one keep it
+		final List< ViewSetup > shearable = setupsToProcess.stream().filter( vs -> !Shear.isSheared( vs ) ).sorted().collect( Collectors.toList() );
+		final boolean multipleAngles = shearable.stream().map( vs -> vs.getAngle().getId() ).distinct().count() > 1;
 
 		final int[] blockSizeFactor = new int[ maxDimensions.length ];
 		Arrays.setAll( blockSizeFactor, i -> 1 );
@@ -216,6 +260,26 @@ public class ParametersResaveN5Api
 				"Turn off only for in-memory or well-cached image loaders: with virtual loaders (e.g. the Bio-Formats based file list)\n" +
 				"streaming re-reads every plane for every block and is extremely slow.", GUIHelper.smallStatusFont );
 
+		if ( !shearable.isEmpty() )
+		{
+			gdp.addMessage( "" );
+			gdp.addChoice( "Sheared_stacks (stage scan)", shearChoices, shearChoices[ 0 ] );
+
+			if ( multipleAngles )
+				gdp.addCheckbox( "Enter_shear_per_angle", defaultShearPerAngle );
+
+			gdp.addMessage(
+					"Stage-scanned stacks are saved as they are. The new dataset shifts every plane by a whole number of pixels when it is loaded\n" +
+					"and keeps the small rest of the shear in the calibration. z is downsampled later than x and y: the downsampling factors proposed\n" +
+					"above are replaced by a proposal for sheared stacks, factors that are entered are checked.\n" +
+					"Interest points, PSFs, bounding boxes and stitching results of the sheared views are not carried over.", GUIHelper.smallStatusFont );
+		}
+
+		if ( shearable.size() < setupsToProcess.size() )
+			gdp.addMessage(
+					( setupsToProcess.size() - shearable.size() ) + " of the " + setupsToProcess.size() + " view setups are sheared (stage-scanned) already: " +
+					"their raw stacks are saved again and their shear is kept.", GUIHelper.smallStatusFont );
+
 		if ( askForPaths )
 		{
 			gdp.addMessage( "" );
@@ -246,6 +310,10 @@ public class ParametersResaveN5Api
 		n5params.blockSizeFactor = new int[] { blockSizeFactorX, blockSizeFactorY, blockSizeFactorZ };
 		n5params.numCellCreatorThreads = defaultNumThreads = Math.max( 1, (int)Math.round( gdp.getNextNumber() ) );
 		n5params.preloadComputeBlocks = defaultPreloadComputeBlocks = gdp.getNextBoolean();
+
+		// not remembered: a later run (or a macro that does not mention it) must not shear by accident
+		final int shearMode = shearable.isEmpty() ? 0 : gdp.getNextChoiceIndex();
+		final boolean shearPerAngle = !shearable.isEmpty() && multipleAngles ? defaultShearPerAngle = gdp.getNextBoolean() : false;
 
 		if ( askForPaths )
 		{
@@ -281,12 +349,239 @@ public class ParametersResaveN5Api
 			return null;
 		}
 
+		// sheared (stage-scanned) stacks: the shear of the view setups, and resolution levels that fit it
+		if ( shearMode != 0 && !queryShear( n5params, shearable, shearMode, shearPerAngle ) )
+			return null;
+
+		final String levels = shearedLevels( n5params, setupsToProcess, subsampling.equals( ProposeMipmaps.getArrayString( autoMipmapSettings.getExportResolutions() ) ) );
+
+		if ( levels != null )
+		{
+			IOFunctions.println( levels );
+
+			if ( levels.startsWith( "ERROR" ) )
+				return null;
+		}
+
+		if ( n5params.shear != null && !n5params.shear.isEmpty() && !confirmShear( n5params, shearable ) )
+			return null;
+
 		n5params.proposedMipmaps = createProposedMipMaps(
 				n5params.resolutions,
 				n5params.subdivisions,
 				setupsToProcess.stream().map( vs -> vs.getId() ).collect( Collectors.toList() ) );
 
 		return n5params;
+	}
+
+	/**
+	 * Asks for the shear of the stage-scanned stacks (second dialog of {@link #getParamtersIJ}) and enters it into the
+	 * parameters ({@link #shear}, {@link #planeSpacing}); the values are entered once for all view setups, or once per
+	 * angle. All logic is in {@link ShearResave#putShear} and {@link ShearResave#putStageScan}.
+	 *
+	 * @param n5params - the parameters to fill
+	 * @param shearable - the view setups that can get a shear (those that are resaved and not sheared yet), ordered
+	 * @param shearMode - 1 = the shear is entered in pixels per plane, 2 = as stage step and angle (the shear then
+	 * 		follows from the pixel size of each view setup)
+	 * @param perAngle - whether the values are entered per angle instead of once for all view setups
+	 * @return false if the dialog was cancelled or the values cannot be used
+	 */
+	public static boolean queryShear( final ParametersResaveN5Api n5params, final List< ViewSetup > shearable, final int shearMode, final boolean perAngle )
+	{
+		// the groups of view setups the values are entered for, with the suffix of their dialog fields (macro keys)
+		final LinkedHashMap< String, List< ViewSetup > > groups = new LinkedHashMap<>();
+
+		if ( perAngle )
+		{
+			final boolean uniqueNames =
+					shearable.stream().map( vs -> key( vs.getAngle().getName() ) ).distinct().count() == shearable.stream().map( vs -> vs.getAngle().getId() ).distinct().count();
+
+			for ( final ViewSetup vs : shearable )
+				groups.computeIfAbsent( "_angle_" + ( uniqueNames ? key( vs.getAngle().getName() ) : "id" + vs.getAngle().getId() ), k -> new ArrayList<>() ).add( vs );
+		}
+		else
+		{
+			groups.put( "", shearable );
+		}
+
+		final String unit = shearable.get( 0 ).hasVoxelSize() ? shearable.get( 0 ).getVoxelSize().unit() : "unit of the voxel size";
+
+		final GenericDialogPlus gd = new GenericDialogPlus( "Shear of the stage-scanned stacks" );
+
+		for ( final Map.Entry< String, List< ViewSetup > > group : groups.entrySet() )
+		{
+			final String suffix = group.getKey();
+
+			if ( perAngle )
+				gd.addMessage( "Angle " + group.getValue().get( 0 ).getAngle().getName() + " (" + group.getValue().size() + " view setups)", new Font( Font.SANS_SERIF, Font.BOLD, 13 ) );
+
+			if ( shearMode == 1 )
+			{
+				gd.addNumericField( "Shear_X" + suffix + " (pixels per plane)", defaultShearX, 4 );
+				gd.addNumericField( "Shear_Y" + suffix + " (pixels per plane)", defaultShearY, 4 );
+				gd.addNumericField( "Plane_spacing" + suffix + " (new z voxel size in " + unit + ", 0 = keep)", defaultPlaneSpacing, 4 );
+			}
+			else
+			{
+				gd.addNumericField( "Stage_step" + suffix + " (between two planes, in " + unit + ")", defaultStageStep, 4 );
+				gd.addNumericField( "Scan_angle" + suffix + " (degrees between scan direction and optical axis)", defaultScanAngle, 3 );
+				gd.addChoice( "Shear_along" + suffix, shearAxisChoices, shearAxisChoices[ defaultShearAxis ] );
+			}
+		}
+
+		gd.addMessage(
+				"The shear says where a pixel belongs: raw pixel (x, y, z) at x + shear x z (the same for y). A structure that stands still moves by\n" +
+				"-shear pixels from plane to plane in the raw stack; a negative shear (or stage step) is for the opposite scan direction.\n" +
+				( shearMode == 1
+						? "The plane spacing is the distance of two planes along the optical axis (not the stage step); it becomes the z voxel size.\n"
+						: "Shear = stage step x sin( angle ) / pixel size of each view; plane spacing = stage step x cos( angle ), it becomes the z voxel size.\n" ) +
+				"A shear of 0 (a stage step or an angle of 0) leaves the views unsheared.", GUIHelper.smallStatusFont );
+
+		if ( groups.size() > 5 )
+			GUIHelper.addScrollBars( gd );
+
+		gd.showDialog();
+
+		if ( gd.wasCanceled() )
+			return false;
+
+		final HashMap< Integer, double[] > shear = new HashMap<>();
+		final HashMap< Integer, Double > planeSpacing = new HashMap<>();
+
+		for ( final List< ViewSetup > group : groups.values() )
+		{
+			if ( shearMode == 1 )
+			{
+				final double shearX = defaultShearX = gd.getNextNumber();
+				final double shearY = defaultShearY = gd.getNextNumber();
+				final double spacing = defaultPlaneSpacing = gd.getNextNumber();
+
+				if ( !Double.isFinite( shearX ) || !Double.isFinite( shearY ) )
+				{
+					IOFunctions.println( "ERROR: the shear must be a number, but is (" + shearX + ", " + shearY + ")." );
+					return false;
+				}
+
+				ShearResave.putShear( shear, planeSpacing, group, shearX, shearY, spacing );
+			}
+			else
+			{
+				final double stageStep = defaultStageStep = gd.getNextNumber();
+				final double angle = defaultScanAngle = gd.getNextNumber();
+				final int axis = defaultShearAxis = gd.getNextChoiceIndex();
+
+				final String error = ShearResave.putStageScan( shear, planeSpacing, group, stageStep, angle, axis );
+
+				if ( error != null )
+				{
+					IOFunctions.println( "ERROR: " + error );
+					return false;
+				}
+			}
+		}
+
+		n5params.shear = shear;
+		n5params.planeSpacing = planeSpacing;
+
+		if ( shear.isEmpty() )
+			IOFunctions.println( "The shear that was entered is 0: the views are re-saved unsheared." );
+
+		return true;
+	}
+
+	/**
+	 * The resolution levels of a resave with sheared view setups, once the dialog knows the shear. The dialog proposes
+	 * its downsampling factors before the shear is entered, so: if the factors are that untouched proposal, the
+	 * proposal for sheared stacks replaces them ({@link ShearPyramid#proposeMipmaps(Collection)}, what the resave
+	 * proposes without a dialog; the block size of the first level is used for all levels). Factors that were entered
+	 * by hand are checked against the rule for sheared stacks ({@link ShearPyramid#check}): they are used as they are
+	 * if they keep it, and refused if they break it.
+	 *
+	 * @param n5params - the parameters: {@link #resolutions}, {@link #subdivisions}, {@link #shear} and
+	 * 		{@link #planeSpacing} as entered; resolutions and subdivisions are replaced if necessary
+	 * @param setupsToProcess - the view setups that are resaved, as they are in the dataset
+	 * @param untouched - whether the downsampling factors are those the dialog proposed
+	 * @return null if nothing is to say (always without sheared view setups), a message that starts with "ERROR" if
+	 * 		the factors are refused, otherwise what was replaced
+	 */
+	public static String shearedLevels( final ParametersResaveN5Api n5params, final Collection< ViewSetup > setupsToProcess, final boolean untouched )
+	{
+		// the view setups as they will be
+		final HashMap< Integer, double[] > newShears = new HashMap<>();
+
+		if ( n5params.shear != null )
+			for ( final ViewSetup vs : setupsToProcess )
+			{
+				final double[] s = n5params.shear.get( vs.getId() );
+
+				if ( s != null && ( s[ 0 ] != 0 || s[ 1 ] != 0 ) && !Shear.isSheared( vs ) )
+					newShears.put( vs.getId(), s );
+			}
+
+		final List< ViewSetup > setups = ShearResave.shearedSetups( setupsToProcess.stream().sorted().collect( Collectors.toList() ), newShears, n5params.planeSpacing );
+
+		if ( !Shear.anySheared( setups ) )
+			return null;
+
+		if ( !untouched )
+		{
+			final String error = ShearPyramid.check( n5params.resolutions, setups );
+
+			return error == null ? null : "ERROR: " + error;
+		}
+
+		final int[][] proposed = ShearPyramid.proposeMipmaps( setups ).get( setups.get( 0 ).getId() ).getExportResolutions();
+
+		if ( Arrays.deepEquals( proposed, n5params.resolutions ) )
+			return null;
+
+		final int[][] blockSizes = new int[ proposed.length ][];
+
+		for ( int level = 0; level < proposed.length; ++level )
+			blockSizes[ level ] = n5params.subdivisions[ 0 ].clone();
+
+		final String message = "Sheared stacks: the downsampling factors " + ProposeMipmaps.getArrayString( n5params.resolutions ) + " that were proposed without the shear are replaced by " +
+				ProposeMipmaps.getArrayString( proposed ) + ", the proposal for sheared stacks (z is downsampled later than x and y).";
+
+		n5params.resolutions = proposed;
+		n5params.subdivisions = blockSizes;
+
+		return message;
+	}
+
+	/**
+	 * Shows what the entered shear means for the view setups ({@link ShearResave#describe}) and the downsampling
+	 * factors, in the log and, when not run by a macro, in a dialog to confirm.
+	 *
+	 * @param n5params - the parameters with the shear
+	 * @param shearable - the view setups that can get a shear
+	 * @return false if the dialog was cancelled
+	 */
+	public static boolean confirmShear( final ParametersResaveN5Api n5params, final List< ViewSetup > shearable )
+	{
+		final List< String > lines = ShearResave.describe( shearable, n5params.shear, n5params.planeSpacing );
+		final String factors = "Downsampling factors: " + ProposeMipmaps.getArrayString( n5params.resolutions );
+
+		IOFunctions.println( "Sheared (stage-scanned) stacks:" );
+		lines.forEach( line -> IOFunctions.println( "  " + line ) );
+		IOFunctions.println( "  " + factors );
+
+		// nothing to enter: a macro runs through
+		final GenericDialogPlus gd = new GenericDialogPlus( "Sheared stacks" );
+
+		gd.addMessage( "The views will be sheared as follows:", new Font( Font.SANS_SERIF, Font.BOLD, 13 ) );
+		gd.addMessage( lines.stream().limit( 12 ).collect( Collectors.joining( "\n" ) ) + ( lines.size() > 12 ? "\n... (" + ( lines.size() - 12 ) + " more, see the log)" : "" ), GUIHelper.smallStatusFont );
+		gd.addMessage( factors, GUIHelper.smallStatusFont );
+
+		gd.showDialog();
+
+		return !gd.wasCanceled();
+	}
+
+	/** a text as part of a dialog field name (macro key): letters, digits and underscores */
+	private static String key( final String name )
+	{
+		return name == null ? "" : name.trim().replaceAll( "[^A-Za-z0-9]+", "_" );
 	}
 
 	public static String memoryString( final long bytes )

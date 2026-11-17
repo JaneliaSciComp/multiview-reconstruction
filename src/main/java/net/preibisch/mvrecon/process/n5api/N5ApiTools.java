@@ -54,8 +54,10 @@ import bdv.export.ExportMipmapInfo;
 import bdv.util.MipmapTransforms;
 import mpicbg.spim.data.SpimData;
 import mpicbg.spim.data.generic.AbstractSpimData;
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
+import mpicbg.spim.data.generic.sequence.BasicSetupImgLoader;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.sequence.Channel;
-import mpicbg.spim.data.sequence.SetupImgLoader;
 import mpicbg.spim.data.sequence.TimePoint;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
@@ -80,6 +82,8 @@ import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.OMEZarrAttributes;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 import util.Grid;
 
@@ -878,7 +882,8 @@ public class N5ApiTools
 			throw new RuntimeException( "Unsupported pixel type: " + dataType );
 		}
 
-		final SetupImgLoader< ? > imgLoader = data.getSequenceDescription().getImgLoader().getSetupImgLoader( viewId.getViewSetupId() );
+		// the stored (raw) image: for a sheared view the stack below the loader that re-indexes it, never the canvas
+		final BasicSetupImgLoader< ? > imgLoader = rawImgLoader( data.getSequenceDescription().getImgLoader() ).getSetupImgLoader( viewId.getViewSetupId() );
 		final RandomAccessibleInterval< T > img = Cast.unchecked( imgLoader.getImage( viewId.getTimePointId() ) );
 
 		final long[] blockOffset, blockSize, gridOffset;
@@ -991,6 +996,10 @@ public class N5ApiTools
 		return downsamplings;
 	}
 
+	/**
+	 * @return the dimensions of the stored images per view setup id: the size of the view setup, and for a sheared
+	 *         (stage-scanned) view setup the size of its raw stack (its own size is the canvas, which is never saved)
+	 */
 	public static HashMap<Integer, long[]> assembleDimensions(
 			final SpimData data,
 			final Collection< ? extends ViewId > viewIds )
@@ -998,9 +1007,35 @@ public class N5ApiTools
 		final HashMap< Integer, long[] > viewSetupIdToDimensions = new HashMap<>();
 		final Map<ViewId, ViewDescription> map = data.getSequenceDescription().getViewDescriptions();
 
-		viewIds.forEach( viewId -> viewSetupIdToDimensions.put( viewId.getViewSetupId(), map.get( viewId ).getViewSetup().getSize().dimensionsAsLongArray() ) );
+		viewIds.forEach( viewId -> viewSetupIdToDimensions.put( viewId.getViewSetupId(), rawDimensions( map.get( viewId ).getViewSetup() ) ) );
 
 		return viewSetupIdToDimensions;
+	}
+
+	/**
+	 * @param setup - a view setup
+	 * @return the dimensions of its stored image: its size, and for a sheared (stage-scanned) view setup the size of
+	 *         its raw stack ({@link Shear#getRawSize()})
+	 */
+	public static long[] rawDimensions( final BasicViewSetup setup )
+	{
+		final Shear shear = Shear.of( setup );
+
+		return shear != null ? shear.getRawSize() : setup.getSize().dimensionsAsLongArray();
+	}
+
+	/**
+	 * @param imgLoader - the image loader of a dataset
+	 * @return the image loader of the stored images: the loader itself, and for a dataset with sheared (stage-scanned)
+	 *         views the loader of the raw stacks below the {@link ShearViewerImgLoader} that re-indexes them. A resave
+	 *         reads from it, so that it writes raw stacks and never the canvas.
+	 */
+	public static BasicImgLoader rawImgLoader( final BasicImgLoader imgLoader )
+	{
+		if ( imgLoader instanceof ShearViewerImgLoader )
+			return ( ( ShearViewerImgLoader ) imgLoader ).getUnderlyingImgLoader();
+		else
+			return imgLoader;
 	}
 
 	public static ArrayList< ViewSetup > assembleViewSetups(

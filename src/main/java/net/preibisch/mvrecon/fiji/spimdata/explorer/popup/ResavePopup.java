@@ -49,6 +49,7 @@ import net.preibisch.mvrecon.fiji.plugin.resave.Resave_HDF5;
 import net.preibisch.mvrecon.fiji.plugin.resave.Resave_N5Api;
 import net.preibisch.mvrecon.fiji.plugin.resave.Resave_TIFF;
 import net.preibisch.mvrecon.fiji.plugin.resave.Resave_TIFF.ParametersResaveAsTIFF;
+import net.preibisch.mvrecon.fiji.plugin.resave.ShearResave;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.ExplorerWindow;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.FilteredAndGroupedExplorerPanel;
@@ -171,6 +172,19 @@ public class ResavePopup extends JMenu implements ExplorerWindowSetable
 					// filter not present ViewIds
 					final List< ViewId > removed = SpimData2.filterMissingViews( panel.getSpimData(), viewIds );
 					if ( removed.size() > 0 ) IOFunctions.println( "(" + new Date( System.currentTimeMillis()) + "): Removed " + removed.size() + " missing views from the list before saving." );
+
+					// sheared (stage-scanned) views: only the N5-API resave (N5, OME-ZARR) saves their raw stacks and keeps
+					// the shear (and is the way to define one); the TIFF and HDF5 writers would save the canvas
+					if ( index < 4 )
+					{
+						final String sheared = ShearResave.refuseSheared( data, viewIds, "Resaving " + types[ index ].replace( " ...", "" ) );
+
+						if ( sheared != null )
+						{
+							IOFunctions.println( sheared );
+							return;
+						}
+					}
 
 					final ProgressWriter progressWriter = new ProgressWriterIJ();
 					progressWriter.out().println( "Resaving " + viewIds.size() + " views " + types[ index ] );
@@ -319,10 +333,16 @@ public class ResavePopup extends JMenu implements ExplorerWindowSetable
 
 						final SpimData2 newSpimData = Resave_N5Api.resaveN5( data, viewIds, n5params, false, panel.xml() );
 
+						// re-saving was refused, cancelled or failed (the reason is in the log): the dataset stays as it is
+						if ( newSpimData == null )
+							return;
+
 						// make sure interestpoints are saved to the new location as well
+						// (those of the new dataset: the same lists as before, except for views that became sheared,
+						// whose interest points are not carried over, and for views whose correspondences pointed to them)
 						if ( (index == 5 || index ==7) && !n5params.xmlURI.equals( panel.xml() ) )
 						{
-							for ( final ViewInterestPointLists vipl : data.getViewInterestPoints().getViewInterestPoints().values() )
+							for ( final ViewInterestPointLists vipl : newSpimData.getViewInterestPoints().getViewInterestPoints().values() )
 								vipl.getHashMap().values().forEach( ipl ->
 								{
 									try

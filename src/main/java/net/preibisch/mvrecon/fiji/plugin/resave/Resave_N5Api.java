@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
@@ -48,14 +49,17 @@ import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.universe.StorageFormat;
 
+import bdv.ViewerImgLoader;
 import bdv.export.ExportMipmapInfo;
 import bdv.export.ProgressWriter;
 import bdv.img.hdf5.Hdf5ImageLoader;
 import bdv.img.n5.N5ImageLoader;
 import ij.IJ;
+import ij.Macro;
 import ij.gui.GenericDialog;
 import ij.ImageJ;
 import ij.plugin.PlugIn;
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import mpicbg.spim.data.sequence.TimePoint;
 import mpicbg.spim.data.sequence.ViewId;
 import mpicbg.spim.data.sequence.ViewSetup;
@@ -67,6 +71,8 @@ import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionHistoryRecorder;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader.OMEZARREntry;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.export.RetryTracker;
 import net.preibisch.mvrecon.process.n5api.N5ApiTools;
 import net.preibisch.mvrecon.process.n5api.N5ApiTools.MultiResolutionLevelInfo;
@@ -109,9 +115,24 @@ public class Resave_N5Api implements PlugIn
 	}
 
 	/**
+	 * Re-saves views of a dataset through the N5-API (N5, OME-ZARR, HDF5) and returns the dataset of the re-saved views.
+	 *
+	 * <p>
+	 * Sheared (stage-scanned) stacks: with {@link ParametersResaveN5Api#shear} the view setups named there become
+	 * sheared, see {@link ShearResave}: their raw stacks are saved as they are, with resolution levels that follow the
+	 * rule for sheared stacks ({@link ShearPyramid}), and the returned dataset serves them through a
+	 * {@link ShearViewerImgLoader}. View setups that are sheared already are read below that loader, so that their raw
+	 * stacks are saved again (never the canvas), and keep their shear. The dataset that is passed in is not changed.
+	 * </p>
+	 *
 	 * @param inputXmlURI URI of the source/input BigStitcher XML this resave reads from; recorded in
 	 *        the action history so the BigStitcher-Spark translation can emit the correct {@code -x}
 	 *        (input) rather than the resaved output. May be null when unknown (e.g. initial import).
+	 * @return the dataset of the re-saved views, or null if re-saving was refused, cancelled or failed (the reason is
+	 *         logged): among others if the shear parameters cannot be used ({@link ShearResave#validate}), if views
+	 *         that become sheared have content that is not carried over and
+	 *         {@link ParametersResaveN5Api#dropExistingContent} is not set ({@link ShearResave#existingContent}), or if
+	 *         a resolution level breaks the rule for sheared stacks ({@link ShearPyramid#check})
 	 */
 	public static SpimData2 resaveN5(
 			final SpimData2 data,
@@ -120,7 +141,35 @@ public class Resave_N5Api implements PlugIn
 			final boolean saveXML,
 			final URI inputXmlURI )
 	{
-		final SpimData2 sdReduced = SpimData2Tools.reduceSpimData2( data, vidsToResave.stream().collect( Collectors.toList() ) );
+		// sheared (stage-scanned) stacks: the view setups that become sheared in this resave (none in an ordinary resave)
+		final String shearError = ShearResave.validate( data, vidsToResave, n5Params.shear, n5Params.planeSpacing );
+
+		if ( shearError != null )
+		{
+			IOFunctions.println( "ERROR: " + shearError );
+			return null;
+		}
+
+		final Map< Integer, double[] > newShears = ShearResave.newShears( data, vidsToResave, n5Params.shear );
+
+		// what refers to the pixel grid of the views that become sheared is not carried over: only with consent
+		if ( !newShears.isEmpty() && !n5Params.dropExistingContent && !dropExistingContent( data, vidsToResave, newShears.keySet(), n5Params ) )
+			return null;
+
+		final SpimData2 sdReduced;
+
+		if ( newShears.isEmpty() )
+		{
+			sdReduced = SpimData2Tools.reduceSpimData2( data, vidsToResave.stream().collect( Collectors.toList() ) );
+		}
+		else
+		{
+			// new view setups (shear, canvas size, plane spacing) and registrations (calibration with the leftover shear)
+			// for the sheared views; the input dataset is not touched
+			sdReduced = ShearResave.shearedDataset( SpimData2Tools.reduceSpimData2( data, vidsToResave.stream().collect( Collectors.toList() ) ), newShears, n5Params.planeSpacing );
+
+			ShearResave.describe( data.getSequenceDescription().getViewSetupsOrdered(), newShears, n5Params.planeSpacing ).forEach( line -> IOFunctions.println( "Sheared stacks: " + line ) );
+		}
 
 		final ProgressWriter progressWriter = new ProgressWriterIJ();
 		progressWriter.out().println( new Date( System.currentTimeMillis() ) + ": Saving " + n5Params.n5URI );
@@ -128,8 +177,8 @@ public class Resave_N5Api implements PlugIn
 		//final Map< Integer, ExportMipmapInfo > proposedMipmaps;
 		if ( n5Params.proposedMipmaps == null )
 		{
-			// propose downsampling
-			n5Params.proposedMipmaps = Resave_HDF5.proposeMipmaps( sdReduced.getSequenceDescription().getViewSetupsOrdered() );
+			// propose downsampling (as always, unless view setups are sheared: then z joins late, see ShearPyramid)
+			n5Params.proposedMipmaps = ShearPyramid.proposeMipmaps( sdReduced.getSequenceDescription().getViewSetupsOrdered() );
 
 			// crude overwrite of block size (should be bigger than for normal hdf5)
 			n5Params.proposedMipmaps.keySet().forEach( k -> {
@@ -142,6 +191,15 @@ public class Resave_N5Api implements PlugIn
 						row[ 1 ] = ParametersResaveN5Api.defaultBlockSizeXY;
 				}
 			});
+		}
+
+		// sheared stacks: no level may average planes that are more than half a pixel apart at that level
+		final String levelError = ShearPyramid.check( N5ApiTools.mipMapInfoToDownsamplings( n5Params.proposedMipmaps ), sdReduced.getSequenceDescription().getViewSetupsOrdered() );
+
+		if ( levelError != null )
+		{
+			IOFunctions.println( "ERROR: " + levelError );
+			return null;
 		}
 
 		// save to cloud or file
@@ -159,6 +217,16 @@ public class Resave_N5Api implements PlugIn
 		if ( !existingViews.isEmpty() )
 		{
 			final String existingList = existingViews.stream().limit( 10 ).map( v -> N5ApiTools.createBDVViewGroup( v, n5Params.format ) ).collect( Collectors.joining( ", " ) ) + ( existingViews.size() > 10 ? ", ..." : "" );
+
+			// the views are read from this very container (e.g. a second "in place" resave of an N5 or OME-ZARR
+			// dataset, the only resave there is for sheared views): deleting them first would destroy the images
+			if ( readsFrom( data, n5Params.n5URI ) )
+			{
+				IOFunctions.println( "ERROR: the views to re-save are read from the container they are to be written to, " + n5Params.n5URI + " (" + existingList + "). " +
+						"Re-saving would delete the images before it has read them; choose another container." );
+				n5Writer.close();
+				return null;
+			}
 
 			if ( !n5Params.overwriteExistingDatasets )
 			{
@@ -224,6 +292,10 @@ public class Resave_N5Api implements PlugIn
 		//dimensions.forEach( ( id,dim ) -> IOFunctions.println( "ViewSetup " + id + ": " + Arrays.toString( dim )) );
 		IOFunctions.println( "Downsamplings: " + Arrays.deepToString( downsamplings ) );
 
+		// the view setups of the new dataset (looked up here: the view descriptions of a new sequence description are
+		// created on first use, which must not happen in the parallel stream below)
+		final Map< Integer, ? extends ViewSetup > newViewSetups = sdReduced.getSequenceDescription().getViewSetups();
+
 		// create all datasets and write BDV metadata for all ViewIds (including downsampling) in parallel
 		long time = System.currentTimeMillis();
 
@@ -257,7 +329,8 @@ public class Resave_N5Api implements PlugIn
 							}
 							else
 							{
-								VoxelDimensions vx = data.getSequenceDescription().getViewDescription( viewId ).getViewSetup().getVoxelSize();
+								// of the new dataset: the z voxel size of a view that becomes sheared can be its plane spacing
+								VoxelDimensions vx = newViewSetups.get( viewId.getViewSetupId() ).getVoxelSize();
 								// 5d OME-ZARR with dimension=1 in c and t
 								mrInfo = N5ApiTools.setupBdvDatasetsOMEZARR_ResaveRaw(
 										n5Writer,
@@ -535,6 +608,14 @@ public class Resave_N5Api implements PlugIn
 		else
 			throw new RuntimeException( "There is no ImgLoader available for " + n5Params.format + ". Data is resaved, but we will not be able to load it" );
 
+		// sheared views (those that became sheared and those that were): the container holds their raw stacks, the
+		// dataset serves them re-indexed through the loader that wraps the one of the container
+		final boolean sheared = Shear.anySheared( sdReduced.getSequenceDescription().getViewSetupsOrdered() );
+
+		if ( sheared )
+			sdReduced.getSequenceDescription().setImgLoader(
+					new ShearViewerImgLoader( (ViewerImgLoader)sdReduced.getSequenceDescription().getImgLoader(), sdReduced.getSequenceDescription() ) );
+
 		sdReduced.setBasePathURI( URITools.getParentURINoEx( n5Params.xmlURI ) );
 
 		// best-effort: recording history must never abort a resave whose actual N5 data has
@@ -554,18 +635,22 @@ public class Resave_N5Api implements PlugIn
 			ActionHistoryRecorder.put( params, "blockSize", ActionHistoryRecorder.csv( n5Params.subdivisions[ 0 ] ) );
 			ActionHistoryRecorder.put( params, "blockScale", ActionHistoryRecorder.csv( n5Params.blockSizeFactor ) );
 			// downsampling pyramid as Spark's -ds expects it: "1,1,1;2,2,1;4,4,2;..."
-			if ( n5Params.resolutions != null )
+			// (with sheared views always what was written: their levels follow a rule of their own, see ShearPyramid)
+			final int[][] recordedResolutions = n5Params.resolutions != null ? n5Params.resolutions : ( sheared ? downsamplings : null );
+			if ( recordedResolutions != null )
 			{
 				final StringBuilder ds = new StringBuilder();
-				for ( int d = 0; d < n5Params.resolutions.length; ++d )
+				for ( int d = 0; d < recordedResolutions.length; ++d )
 				{
 					if ( d > 0 ) ds.append( ';' );
-					ds.append( ActionHistoryRecorder.csv( n5Params.resolutions[ d ] ) );
+					ds.append( ActionHistoryRecorder.csv( recordedResolutions[ d ] ) );
 				}
 				ActionHistoryRecorder.put( params, "downsampling", ds.toString() );
 			}
 			ActionHistoryRecorder.put( params, "compression", ActionHistoryRecorder.sparkCompression( n5Params.compression ) );
 			ActionHistoryRecorder.put( params, "useSharding", n5Params.useSharding );
+			// the shear the views got in this resave, per view setup; views that were sheared before have theirs in the input XML
+			recordShear( params, newShears, n5Params.planeSpacing, n5Params.dropExistingContent );
 			final ArrayList<ViewId> vidCopy = new ArrayList<>( vidsToResave );
 			ActionHistoryRecorder.record(
 					sdReduced,
@@ -590,6 +675,151 @@ public class Resave_N5Api implements PlugIn
 		progressWriter.out().println( new Date( System.currentTimeMillis() ) + ": Finished saving " + n5Params.n5URI );
 
 		return sdReduced;
+	}
+
+	/**
+	 * @param data - a dataset
+	 * @param container - the location of a container (N5, OME-ZARR, HDF5)
+	 * @return whether the images of the dataset are read from that container (for sheared views: the raw stacks below
+	 *         the loader that re-indexes them); false if that cannot be told
+	 */
+	static boolean readsFrom( final SpimData2 data, final URI container )
+	{
+		try
+		{
+			final BasicImgLoader loader = N5ApiTools.rawImgLoader( data.getSequenceDescription().getImgLoader() );
+
+			if ( loader instanceof N5ImageLoader )
+				return sameLocation( ( ( N5ImageLoader ) loader ).getN5URI(), container );
+			else if ( loader instanceof Hdf5ImageLoader )
+				return sameLocation( ( ( Hdf5ImageLoader ) loader ).getHdf5File().toURI(), container );
+		}
+		catch ( final Exception e ) {}
+
+		return false;
+	}
+
+	private static boolean sameLocation( final URI a, final URI b ) throws Exception
+	{
+		if ( a == null || b == null )
+			return false;
+
+		if ( URITools.isFile( a ) && URITools.isFile( b ) )
+			return new File( URITools.fromURI( a ) ).getCanonicalFile().equals( new File( URITools.fromURI( b ) ).getCanonicalFile() );
+
+		return a.toString().replaceAll( "/+$", "" ).equals( b.toString().replaceAll( "/+$", "" ) );
+	}
+
+	/**
+	 * Sheared stacks: whether the content of the views that become sheared that is not carried over
+	 * ({@link ShearResave#existingContent}) may be left behind. Without such content: yes. Otherwise, with parameters
+	 * from the dialog: run by a macro (with or without a display) the macro has to have the key
+	 * {@code drop_existing_content}; with a display the user is asked by a dialog that lists the content (and records
+	 * that key). In all other cases the answer is no, with a message that names
+	 * {@link ParametersResaveN5Api#dropExistingContent}.
+	 *
+	 * @param data - the dataset that is resaved
+	 * @param vidsToResave - the views that are resaved
+	 * @param shearedSetups - the ids of the view setups that become sheared
+	 * @param n5Params - the parameters; {@link ParametersResaveN5Api#dropExistingContent} is set if the user agrees
+	 * @return whether the resave may go on
+	 */
+	private static boolean dropExistingContent(
+			final SpimData2 data,
+			final Collection< ? extends ViewId > vidsToResave,
+			final Collection< Integer > shearedSetups,
+			final ParametersResaveN5Api n5Params )
+	{
+		final List< String > content = ShearResave.existingContent( data, vidsToResave, shearedSetups );
+
+		if ( content.isEmpty() )
+			return true;
+
+		final String message = "The views that become sheared have content that refers to their unsheared images and is not carried over to the sheared dataset: " + String.join( "; ", content ) + ".";
+
+		// run by a macro (with or without a display): the explicit key, which is what the dialog below records
+		final String macroOptions = n5Params.interactive ? Macro.getOptions() : null;
+
+		if ( macroOptions != null )
+		{
+			if ( ( " " + macroOptions.toLowerCase() + " " ).contains( " drop_existing_content " ) )
+			{
+				n5Params.dropExistingContent = true;
+				return true;
+			}
+
+			IOFunctions.println( "ERROR: " + message + " Add the key 'drop_existing_content' to the macro to re-save without it." );
+			return false;
+		}
+
+		// no GUI (scripts, BigStitcher-Spark, headless Fiji): never ask, fail with a clear message
+		if ( !n5Params.interactive || GraphicsEnvironment.isHeadless() )
+		{
+			IOFunctions.println( "ERROR: " + message + " Set ParametersResaveN5Api.dropExistingContent = true to re-save without it, or re-save a dataset that does not have it yet." );
+			return false;
+		}
+
+		final GenericDialog gd = new GenericDialog( "Existing content of the sheared views" );
+		gd.addMessage( "The views that become sheared have content that refers to their unsheared images.\nIt is NOT carried over to the sheared dataset:\n \n" + String.join( "\n", content ) );
+		gd.addMessage( "The dataset that is re-saved is not changed." );
+		gd.addCheckbox( "Drop_existing_content", false );
+		gd.showDialog();
+
+		if ( gd.wasCanceled() || !gd.getNextBoolean() )
+		{
+			IOFunctions.println( "Re-saving cancelled: " + message );
+			return false;
+		}
+
+		n5Params.dropExistingContent = true;
+
+		return true;
+	}
+
+	/**
+	 * Records the shear that view setups got in a resave in the parameters of its action history record, as
+	 * BigStitcher-Spark's {@code resave} is to take it ({@code ActionToSparkCli} renders the keys as the options of the
+	 * same name): {@code shearX} and {@code shearY} hold the nominal shear in raw pixels per plane, {@code planeSpacing}
+	 * the new z voxel size, each per view setup in the form of {@link ShearResave#formatPerSetup(Map)}, e.g.
+	 * {@code 0-1=13.52;2-3=6.23} (view setups that are not named are not sheared along that axis, or keep their z voxel
+	 * size); {@code dropExistingContent=true} if the resave was allowed to leave content of those views behind.
+	 *
+	 * @param params - the parameters of the record, added to
+	 * @param newShears - view setup id to the nominal shear (sx, sy) of the view setups that became sheared
+	 * @param planeSpacing - view setup id to the new z voxel size, may be null
+	 * @param dropExistingContent - {@link ParametersResaveN5Api#dropExistingContent}
+	 */
+	public static void recordShear(
+			final LinkedHashMap< String, String > params,
+			final Map< Integer, double[] > newShears,
+			final Map< Integer, Double > planeSpacing,
+			final boolean dropExistingContent )
+	{
+		if ( newShears == null || newShears.isEmpty() )
+			return;
+
+		final TreeMap< Integer, Double > shearX = new TreeMap<>();
+		final TreeMap< Integer, Double > shearY = new TreeMap<>();
+		final TreeMap< Integer, Double > spacing = new TreeMap<>();
+
+		for ( final Map.Entry< Integer, double[] > e : newShears.entrySet() )
+		{
+			if ( e.getValue()[ 0 ] != 0 )
+				shearX.put( e.getKey(), e.getValue()[ 0 ] );
+
+			if ( e.getValue()[ 1 ] != 0 )
+				shearY.put( e.getKey(), e.getValue()[ 1 ] );
+
+			if ( planeSpacing != null && planeSpacing.get( e.getKey() ) != null )
+				spacing.put( e.getKey(), planeSpacing.get( e.getKey() ) );
+		}
+
+		ActionHistoryRecorder.put( params, "shearX", ShearResave.formatPerSetup( shearX ) );
+		ActionHistoryRecorder.put( params, "shearY", ShearResave.formatPerSetup( shearY ) );
+		ActionHistoryRecorder.put( params, "planeSpacing", ShearResave.formatPerSetup( spacing ) );
+
+		if ( dropExistingContent )
+			ActionHistoryRecorder.put( params, "dropExistingContent", true );
 	}
 
 	public static void main(String[] args)

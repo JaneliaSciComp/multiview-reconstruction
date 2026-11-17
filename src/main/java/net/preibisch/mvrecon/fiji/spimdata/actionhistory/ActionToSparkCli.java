@@ -444,13 +444,24 @@ public class ActionToSparkCli
 		// which after a resave is the OUTPUT. -xo (output xml) is only recorded for formats that
 		// actually write a separate xml; for Zarr v3 the metadata embeds into the -o container, so
 		// "xmlOut" is absent and -xo is omitted.
+		// Sheared (stage-scanned) stacks: the shear the views got in the resave, see Resave_N5Api.recordShear.
+		// --shearX / --shearY (raw pixels per plane) and --planeSpacing (the new z voxel size) are repeatable and take
+		// "<view setups>=<value>", the view setups as ids and ranges separated by commas, e.g.
+		// --shearX 0-1=13.52 --shearX 2-3=6.23 (ShearResave.formatPerSetup / parsePerSetup; a view setup that is not
+		// named is not sheared along that axis). --dropExistingContent allows the resave to leave the interest
+		// points, PSFs, bounding boxes and stitching results of those views behind.
 		final Recipe resave = new Recipe(
 				"resave", true,
 				new FlagGroup[]{ N5_OUTPUT_CONTAINER, COMPRESSION },
 				new String[]{ "xmlOut", "-xo" },
 				new String[]{ "blockScale", "--blockScale" },
-				new String[]{ "downsampling", "-ds" }
+				new String[]{ "downsampling", "-ds" },
+				new String[]{ "shearX", "--shearX" },
+				new String[]{ "shearY", "--shearY" },
+				new String[]{ "planeSpacing", "--planeSpacing" },
+				new String[]{ "dropExistingContent", "--dropExistingContent" }
 		);
+		resave.repeatKeys = new HashSet<>( Arrays.asList( "shearX", "shearY", "planeSpacing" ) );
 		r.put( "resave", Collections.singletonList( resave ) );
 
 		return r;

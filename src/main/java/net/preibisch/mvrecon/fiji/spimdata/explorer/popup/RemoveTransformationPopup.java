@@ -25,6 +25,8 @@ package net.preibisch.mvrecon.fiji.spimdata.explorer.popup;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Map;
 
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
@@ -32,7 +34,11 @@ import javax.swing.JMenuItem;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.ExplorerWindow;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
 
+import mpicbg.spim.data.generic.AbstractSpimData;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.registration.ViewRegistrations;
 import mpicbg.spim.data.sequence.ViewId;
@@ -65,6 +71,37 @@ public class RemoveTransformationPopup extends JMenu implements ExplorerWindowSe
 	{
 		this.panel = panel;
 		return this;
+	}
+
+	/**
+	 * The warning for removing the first/oldest transformation of views: for a sheared (stage-scanned) view that is the
+	 * calibration, and the leftover shear goes with it ({@link ViewCalibration}). The removal is not blocked.
+	 *
+	 * @param data - the dataset
+	 * @param viewIds - the views whose oldest transformation was removed
+	 * @return the warning, or null if none of the views is sheared
+	 */
+	public static String oldestRemovedWarning( final AbstractSpimData< ? > data, final Collection< ? extends ViewId > viewIds )
+	{
+		final Map< Integer, ? extends BasicViewSetup > setups = data.getSequenceDescription().getViewSetups();
+
+		int numSheared = 0;
+		BasicViewSetup example = null;
+
+		for ( final ViewId viewId : viewIds )
+		{
+			final BasicViewSetup setup = setups.get( viewId.getViewSetupId() );
+
+			if ( Shear.isSheared( setup ) )
+			{
+				++numSheared;
+
+				if ( example == null )
+					example = setup;
+			}
+		}
+
+		return ViewCalibration.leftoverWarning( numSheared, example, "'Remove Transformation > " + types[ 1 ] + "'" );
 	}
 
 	public class MyActionListener implements ActionListener
@@ -108,6 +145,15 @@ public class RemoveTransformationPopup extends JMenu implements ExplorerWindowSe
 
 				v.updateModel();
 				unregistered.add( viewId );
+			}
+
+			// the oldest transformation is the calibration, which holds the leftover shear of a sheared view
+			if ( index == 1 )
+			{
+				final String warning = oldestRemovedWarning( panel.getSpimData(), unregistered );
+
+				if ( warning != null )
+					IOFunctions.println( warning );
 			}
 
 			// data-tied removal: removing the latest transform undoes the most recent registration,

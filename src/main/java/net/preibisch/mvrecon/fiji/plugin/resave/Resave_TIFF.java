@@ -76,6 +76,16 @@ public class Resave_TIFF implements PlugIn
 		if ( !lpq.queryXML( "Resaving as TIFF", "Resave", true, true, true, true, true ) )
 			return;
 
+		// sheared (stage-scanned) views: TIFFs would hold the canvas instead of the raw stacks
+		final String sheared = ShearResave.refuseSheared(
+				lpq.getData(), SpimData2.getAllViewIdsSorted( lpq.getData(), lpq.getViewSetupsToProcess(), lpq.getTimePointsToProcess() ), "Resaving as TIFF" );
+
+		if ( sheared != null )
+		{
+			IOFunctions.println( sheared );
+			return;
+		}
+
 		final ProgressWriter progressWriter = new ProgressWriterIJ();
 		progressWriter.out().println( "starting export..." );
 
@@ -154,8 +164,20 @@ public class Resave_TIFF implements PlugIn
 		return params;
 	}
 
+	/**
+	 * Writes the images of the views as TIFF stacks, as the image loader serves them.
+	 *
+	 * @throws IllegalArgumentException for sheared (stage-scanned) views: their served image is the re-indexed,
+	 *         zero-padded canvas, which must never be saved ({@link ShearResave#refuseSheared}); only
+	 *         {@link Resave_N5Api} saves their raw stacks
+	 */
 	public static void writeTIFF( final SpimData spimData, final List< ViewId > viewIds, final String path, final boolean compress, final ProgressWriter progressWriter )
 	{
+		final String sheared = ShearResave.refuseSheared( spimData, viewIds, "Resaving as TIFF" );
+
+		if ( sheared != null )
+			throw new IllegalArgumentException( sheared );
+
 		if ( compress )
 			IOFunctions.println( new Date( System.currentTimeMillis() ) + ": Saving compressed TIFFS to directory '" + path + "'" );
 		else
