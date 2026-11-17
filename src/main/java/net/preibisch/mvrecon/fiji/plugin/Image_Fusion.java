@@ -22,18 +22,11 @@
  */
 package net.preibisch.mvrecon.fiji.plugin;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.stream.Collectors;
-
-import com.google.common.collect.Sets;
 
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
 
@@ -62,24 +55,18 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
 import net.preibisch.legacy.io.IOFunctions;
-import net.preibisch.mvrecon.Threads;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI;
 import net.preibisch.mvrecon.fiji.plugin.queryXML.GenericLoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.plugin.queryXML.LoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionHistoryRecorder;
-import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionToSparkCli;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.process.export.Calibrateable;
 import net.preibisch.mvrecon.process.export.ExportN5Api;
 import net.preibisch.mvrecon.process.export.ImgExport;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
-import net.preibisch.mvrecon.process.fusion.lazy.LazyAffineFusion;
-import net.preibisch.mvrecon.process.fusion.lazy.LazyNonRigidFusion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
-import net.preibisch.mvrecon.process.fusion.transformed.nonrigid.NonRigidTools;
-import net.preibisch.mvrecon.process.interestpointdetection.InterestPointTools;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -206,25 +193,6 @@ public class Image_Fusion implements PlugIn
 			}
 			ActionHistoryRecorder.put( params, "exporter", exporter.getDescription() );
 			ActionHistoryRecorder.put( params, "boundingBox", bbTitle );
-			// nonrigid (TPS): routes the second Spark step from `fusion` to `nonrigid-fusion`.
-			// Labels are joined with the multi-value delimiter so the translator can re-emit them
-			// as repeated `-ip <label>` flags. Requires at least one label; falling back to affine
-			// for an empty label list, since SparkNonRigidFusion requires `-ip`.
-			if ( fusion.getNonRigidParameters().isActive()
-					&& fusion.getNonRigidParameters().getLabels() != null
-					&& !fusion.getNonRigidParameters().getLabels().isEmpty() )
-			{
-				// labels from the GUI may carry an InterestPointTools.warningLabel suffix
-				// ("... (WARNING: Only available for N)") for incomplete coverage; strip it so the
-				// emitted -ip arg matches the actual label name
-				final String warn = InterestPointTools.warningLabel;
-				final ArrayList<String> cleaned = new ArrayList<>();
-				for ( final String raw : fusion.getNonRigidParameters().getLabels() )
-					cleaned.add( raw.contains( warn ) ? raw.substring( 0, raw.indexOf( warn ) ) : raw );
-				ActionHistoryRecorder.put( params, "nonRigid", Boolean.TRUE );
-				ActionHistoryRecorder.put( params, "interestPoints",
-						String.join( ActionToSparkCli.MULTI_VALUE_DELIM, cleaned ) );
-			}
 			// pull exporter-specific params (n5Path, storage, blockSize, compression, …)
 			ActionHistoryRecorder.mergeSafe( params, exporter::describeParameters );
 			ActionHistoryRecorder.record(
@@ -236,9 +204,6 @@ public class Image_Fusion implements PlugIn
 					"fusion" );
 		}
 
-		// one common executerservice
-		final ExecutorService taskExecutor = Executors.newFixedThreadPool( Threads.numThreads() );
-
 		for ( final Group< ViewDescription > group : Group.getGroupsSorted( groups ) )
 		{
 			IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): Fusing group " + (++i) + "/" + groups.size() + " (group=" + group + ")" );
@@ -249,116 +214,40 @@ public class Image_Fusion implements PlugIn
 			if ( Calibrateable.class.isInstance( exporter ) )
 				((Calibrateable)exporter).setCalibration( transformedCal.getA(), transformedCal.getB() );
 
-			final ArrayList< ViewId > viewsToUse;
-
-			if ( fusion.getNonRigidParameters().isActive() )
-			{
-				viewsToUse = NonRigidTools.assembleViewsToUse( spimData, group.getViews(), fusion.getNonRigidParameters().nonRigidAcrossTime() );
-
-				if ( viewsToUse == null )
-					return false;
-
-				IOFunctions.println( new Date( System.currentTimeMillis() ) + ": Non-Rigid Views being used for current group" );
-
-				for ( final ViewId v : viewsToUse )
-					IOFunctions.println( "\t" + Group.pvid( v ) );
-			}
-			else
-			{
-				viewsToUse = null;
-			}
-
 			final int[] blocksize = exporter.blocksize();
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): block size used during fusion: " + Util.printCoordinates( blocksize ) );
 
 			// get, and update the transformations with anisotropy, downsampling
-			final Set< ? extends ViewId > views =
-					fusion.getNonRigidParameters().isActive() ?
-							Sets.union( group.getViews(), viewsToUse.stream().collect( Collectors.toSet() ) ) : group.getViews();
-
 			final HashMap< ViewId, AffineTransform3D > registrations =
 					TransformVirtual.adjustAllTransforms(
-							views,
+							group.getViews(),
 							spimData.getViewRegistrations().getViewRegistrations(),
 							fusion.getAnisotropyFactor(),
 							fusion.getDownsampling() );
 
-			//final RandomAccessibleInterval lazy;
-			final BlockSupplier supplier;
+			System.out.println( "Image_Fusion.fuse" );
 
-			if ( fusion.getNonRigidParameters().isActive() )
-			{
-				supplier = BlockSupplier.of(
-						LazyNonRigidFusion.init(
-							conv,
-							spimData.getSequenceDescription().getImgLoader(),
-							registrations,
-							spimData.getViewInterestPoints().getViewInterestPoints(),
-							spimData.getSequenceDescription().getViewDescriptions(),
-							group.getViews(),
-							viewsToUse,
-							fusion.getNonRigidParameters().getLabels(),
-							fusion.getFusionType(),
-							fusion.getNonRigidParameters().showDistanceMap(),
-							Util.getArrayFromValue( fusion.getNonRigidParameters().getControlPointDistance(), 3 ),
-							fusion.getNonRigidParameters().getAlpha(),
-							false,
-							fusion.getInterpolation(),
-							fusion.adjustIntensities() ? spimData.getIntensityAdjustments().getCoefficients( fusion.intensityOnlyAboveThreshold() ) : null,
-							taskExecutor,
-							fusion.getBoundingBox(),
-							(RealType & NativeType)type,
-							blocksize ) );
+			final BlockSupplier supplier = BlkAffineFusion.init(
+					conv,
+					spimData.getSequenceDescription().getImgLoader(),
+					group.getViews(),
+					registrations,
+					spimData.getSequenceDescription().getViewDescriptions(),
+					fusion.getFusionType(),
+					fusion.getAnisotropyFactor(),
+					fusion.getInterpolation(), // linear interpolatio
+					fusion.adjustIntensities() ? spimData.getIntensityAdjustments().getCoefficients( fusion.intensityOnlyAboveThreshold() ) : null,
+					fusion.getBoundingBox(),
+					(RealType & NativeType)type,
+					blocksize );
 
-				// TODO: replace with LazyAffineFusion and varying blocksizes depending on the task
-				/*
-				virtual = NonRigidTools.fuseVirtualInterpolatedNonRigid(
-								spimData.getSequenceDescription().getImgLoader(),
-								registrations,
-								spimData.getViewInterestPoints().getViewInterestPoints(),
-								spimData.getSequenceDescription().getViewDescriptions(),
-								group.getViews(),
-								viewsToUse,
-								fusion.getNonRigidParameters().getLabels(),
-								fusion.useBlending(),
-								fusion.useContentBased(),
-								fusion.getNonRigidParameters().showDistanceMap(),
-								Util.getArrayFromValue( fusion.getNonRigidParameters().getControlPointDistance(), 3 ),
-								fusion.getNonRigidParameters().getAlpha(),
-								false,
-								fusion.getInterpolation(),
-								fusion.getBoundingBox(),
-								fusion.adjustIntensities() ? spimData.getIntensityAdjustments().getCoefficients( fusion.intensityOnlyAboveThreshold() ) : null,
-								taskExecutor );
-				*/
-			}
-			else
-			{
-				System.out.println( "Image_Fusion.fuse" );
-//				lazy = LazyAffineFusion.init(
+			System.out.println( Util.printInterval( new FinalInterval( fusion.getBoundingBox().dimensionsAsLongArray() ) ) );
+			System.out.println( Util.printInterval( fusion.getBoundingBox() ) );
 
-				supplier = BlkAffineFusion.init(
-						conv,
-						spimData.getSequenceDescription().getImgLoader(),
-						group.getViews(),
-						registrations,
-						spimData.getSequenceDescription().getViewDescriptions(),
-						fusion.getFusionType(),
-						fusion.getAnisotropyFactor(),
-						fusion.getInterpolation(), // linear interpolatio
-						fusion.adjustIntensities() ? spimData.getIntensityAdjustments().getCoefficients( fusion.intensityOnlyAboveThreshold() ) : null,
-						fusion.getBoundingBox(),
-						(RealType & NativeType)type,
-						blocksize );
-
-				System.out.println( Util.printInterval( new FinalInterval( fusion.getBoundingBox().dimensionsAsLongArray() ) ) );
-				System.out.println( Util.printInterval( fusion.getBoundingBox() ) );
-
-				//ArrayImg img = ExportN5Api.arrayImg( supplier, new FinalInterval( fusion.getBoundingBox().dimensionsAsLongArray() ) );
-				//ArrayImg img = ExportN5Api.arrayImg( supplier, new FinalInterval( new long[] { 128, 128, 64 } ) );
-				//ImageJFunctions.show( img );
-				//SimpleMultiThreading.threadHaltUnClean();
-			}
+			//ArrayImg img = ExportN5Api.arrayImg( supplier, new FinalInterval( fusion.getBoundingBox().dimensionsAsLongArray() ) );
+			//ArrayImg img = ExportN5Api.arrayImg( supplier, new FinalInterval( new long[] { 128, 128, 64 } ) );
+			//ImageJFunctions.show( img );
+			//SimpleMultiThreading.threadHaltUnClean();
 
 			final String title = FusionTools.getFusionGroupTitle( fusion.getSplittingType(), group );
 
@@ -373,8 +262,6 @@ public class Image_Fusion implements PlugIn
 		}
 
 		exporter.finish();
-		
-		taskExecutor.shutdown();
 
 		IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): DONE." );
 

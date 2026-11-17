@@ -180,38 +180,6 @@ public class InterestPointTools
 		}
 	}
 
-	public static HashMap< String, Integer > getAllCorrespondingInterestPointMap( final ViewInterestPoints interestPoints, final Collection< ? extends ViewId > views )
-	{
-		final HashMap< String, Integer > labels = new HashMap< String, Integer >();
-
-		for ( final ViewId viewId : views )
-		{
-			// which lists of interest points are available
-			final ViewInterestPointLists lists = interestPoints.getViewInterestPointLists( viewId );
-
-			if ( lists == null )
-				continue;
-
-			for ( final String label : lists.getHashMap().keySet() )
-			{
-				final InterestPoints list = lists.getInterestPointList( label );
-				int count;
-
-				if ( list.getCorrespondingInterestPointsCopy().size() > 0 )
-					count = 1;
-				else
-					count = 0;
-
-				if ( labels.containsKey( label ) )
-					count += labels.get( label );
-
-				labels.put( label, count );
-			}
-		}
-
-		return labels;
-	}
-
 	public static HashMap< String, Integer > getAllInterestPointMap( final ViewInterestPoints interestPoints, final Collection< ? extends ViewId > views )
 	{
 		final HashMap< String, Integer > labels = new HashMap< String, Integer >();

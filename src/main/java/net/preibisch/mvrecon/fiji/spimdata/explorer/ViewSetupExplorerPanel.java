@@ -101,7 +101,6 @@ import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.ShowActionHistoryPopup
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SimpleHyperlinkPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SpecifyCalibrationPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.VisualizeDetectionsPopup;
-import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.VisualizeNonRigid;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.filemap2.FileMapImgLoaderLOCI2;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitMultiResolutionImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
@@ -693,7 +692,6 @@ public class ViewSetupExplorerPanel< AS extends SpimData2 > extends FilteredAndG
 		popups.add( new DisplayRawImagesPopup() );
 		popups.add( new EstimateAnisotropyPopup() );
 		popups.add( new DisplayFusedImagesPopup() );
-		popups.add( new VisualizeNonRigid() );
 		popups.add( new MaxProjectPopup() );
 		popups.add( new Separator() );
 

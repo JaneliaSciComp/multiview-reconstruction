@@ -99,11 +99,11 @@ public class ActionToSparkCli
 
 	/**
 	 * N5/Zarr/HDF5 output-container basics shared by every Spark command that writes one via the
-	 * N5-API machinery: create-fusion-container, nonrigid-fusion, and resave. NOT shared by "fusion"
+	 * N5-API machinery: create-fusion-container and resave. NOT shared by "fusion"
 	 * (the second fusion phase reads an already-created container's metadata, it doesn't create one).
 	 *
 	 * <p>{@code blockScale} is deliberately NOT included here: create-fusion-container maps it to
-	 * the relative {@code --shardSizeFactor} while nonrigid-fusion/resave/fusion map it to the
+	 * the relative {@code --shardSizeFactor} while resave/fusion map it to the
 	 * absolute {@code --blockScale} — same recorded key, genuinely different flag semantics, so
 	 * grouping it here would silently emit the wrong flag for create-fusion-container.</p>
 	 */
@@ -115,11 +115,7 @@ public class ActionToSparkCli
 			new String[]{ "useSharding", "--useSharding" }
 	);
 
-	/**
-	 * N5 compression flags shared by create-fusion-container and resave. NOT shared by
-	 * nonrigid-fusion, which hardcodes {@code ZstandardCompression(3)} with no CLI flag at all (see
-	 * the comment on {@code nonRigidRun} below).
-	 */
+	/** N5 compression flags shared by create-fusion-container and resave. */
 	private static final FlagGroup COMPRESSION = new FlagGroup(
 			null,
 			new String[]{ "compression", "-c" },
@@ -134,13 +130,8 @@ public class ActionToSparkCli
 		final LinkedHashMap<String,String> keyToFlag;
 		final boolean includeXml;
 		/**
-		 * Whole-recipe gate on the affine-vs-nonrigid fusion branch: {@code null} = always apply,
-		 * {@code true} = only when {@code nonRigid=true} was recorded, {@code false} = only when not.
-		 */
-		Boolean requiresNonRigid = null;
-		/**
 		 * Keys whose recorded value is a {@value #MULTI_VALUE_DELIM}-delimited list expanded into
-		 * repeated flag occurrences (e.g. {@code -ip beads -ip nuclei}, {@code -fv '0,0' -fv '0,1'}).
+		 * repeated flag occurrences (e.g. {@code -l beads -l nuclei}, {@code -fv '0,0' -fv '0,1'}).
 		 */
 		Set<String> repeatKeys = null;
 		/**
@@ -149,7 +140,8 @@ public class ActionToSparkCli
 		 * skipped when {@code globalOptMethod=NO_OPTIMIZATION} (not a valid Spark --method value —
 		 * there is no "don't solve" mode) and "match-interestpoints" is skipped when
 		 * {@code skipMatching=true} (LoadCorrespondencesGUI reused existing correspondences, so
-		 * there is nothing new to match).
+		 * there is nothing new to match). Both fusion stages are skipped for a recorded
+		 * {@code nonRigid=true} (the non-rigid fusion was removed).
 		 */
 		Predicate<Map<String,String>> skipWhen = null;
 
@@ -184,7 +176,7 @@ public class ActionToSparkCli
 	public static final String MULTI_VALUE_DELIM = ";";
 
 	/**
-	 * A recorded (param key, value) that mvrecon can produce but BigStitcher-Spark cannot express —
+	 * A recorded (param key, value) that mvrecon can (or once could) produce but BigStitcher-Spark cannot express —
 	 * single source of truth for the three things an unsupported value needs to do: skip whichever
 	 * recipe(s) can't run without it, omit just the one flag for recipes that can still run without
 	 * it, and explain why in the rendered script + log. Add one entry here instead of touching
@@ -222,7 +214,17 @@ public class ActionToSparkCli
 			new UnsupportedValue( "localization", "GAUSS_FIT",
 					"-localization GAUSS_FIT is not supported in BigStitcher-Spark (only NONE/QUADRATIC). "
 					+ "It was therefore not translated; QUADRATIC (Spark's default) will be used instead.",
-					false )
+					false ),
+			// What an old history with a non-rigid fusion renders (decided 2026-11-16, the "to define" of section 13.1 of
+			// shearing-masks-design.md): the old non-rigid fusion (an interpolated grid of affine models from corresponding
+			// interest points) and BigStitcher-Spark's nonrigid-fusion command were removed, so a fusion that an existing
+			// dataset's history recorded with nonRigid=true is rendered as this comment line only and no command is emitted
+			// for it (see the skipWhen of both fusion recipes). New fusions no longer record the key.
+			new UnsupportedValue( "nonRigid", "true",
+					"The non-rigid fusion that this action ran was removed (from multiview-reconstruction and, as nonrigid-fusion, "
+					+ "from BigStitcher-Spark). It was therefore not translated; the non-rigid route is now the thin-plate-spline "
+					+ "fusion of the fusion command (-fm THIN_PLATE_SPLINE) on a split dataset.",
+					true )
 	) );
 
 	/** True if {@code params.get(key)} matches a {@link #UNSUPPORTED_VALUES} entry for that key. */
@@ -387,11 +389,10 @@ public class ActionToSparkCli
 		registration.add( solverRecipe );
 		r.put( ActionHistory.REGISTER_INTERESTPOINTS, registration );
 
-		// Spark affine fusion is a two-phase workflow: create-fusion-container first (driver-only,
-		// uses -x), then fusion (distributed, reads container metadata, no -x). The TPS nonrigid
-		// path is a single-shot nonrigid-fusion that creates its own writer/dataset
-		// (see SparkNonRigidFusion.java:237,242) and does not consume a pre-created container, so
-		// create-fusion-container is skipped on that branch.
+		// Spark fusion is a two-phase workflow: create-fusion-container first (driver-only,
+		// uses -x), then fusion (distributed, reads container metadata, no -x). Neither is emitted
+		// for a fusion recorded with nonRigid=true: the non-rigid fusion was removed, such a record
+		// is rendered as a comment only (see the "nonRigid" entry of UNSUPPORTED_VALUES).
 		final List<Recipe> fusion = new ArrayList<>();
 		final Recipe createContainer = new Recipe(
 				"create-fusion-container", true,
@@ -414,13 +415,12 @@ public class ActionToSparkCli
 				new String[]{ "bdv", "--bdv" },
 				new String[]{ "xmlOut", "-xo" }
 		);
-		createContainer.requiresNonRigid = false;
+		createContainer.skipWhen = p -> isUnsupported( p, "nonRigid", true );
 		fusion.add( createContainer );
 		// fusionMethod/overlapExpansion (-fm/-oe) are intentionally NOT recorded by the mvrecon GUI:
 		// FusionMethod.THIN_PLATE_SPLINE is a split-dataset (oct-tree) capability
 		// (BlkThinPlateSplineFusion) that Image_Fusion/ExportN5Api never wires up today, so this
-		// path can only ever run as Spark's default AFFINE. Revisit once the GUI can drive TPS here
-		// (distinct from the "nonrigid-fusion" interest-point-based TPS below).
+		// path can only ever run as Spark's default AFFINE. Revisit once the GUI can drive TPS here.
 		final Recipe fusionRun = new Recipe(
 				"fusion", false, // fusion uses container metadata, not -x
 				new String[]{ "n5Path", "-o" },
@@ -432,40 +432,8 @@ public class ActionToSparkCli
 				new String[]{ "channelId", "--channelId" },
 				new String[]{ "timepointId", "--timepointId" }
 		);
-		fusionRun.requiresNonRigid = false;
+		fusionRun.skipWhen = p -> isUnsupported( p, "nonRigid", true );
 		fusion.add( fusionRun );
-
-		// Single-shot nonrigid fusion: takes -x, writes its own dataset, requires -ip.
-		// SparkNonRigidFusion validates exactly-one-of -d / --bdv. The GUI records `bdvFirst` as
-		// the (tp,vs) the first fusion group would receive — only meaningful in BDV mode, and only
-		// the first group (no fan-out today, see ExportN5Api.firstAssignedViewId). If the GUI ran
-		// without BDV, `bdvFirst` is absent and the recorded command will need `-d <path>` filled
-		// in by hand before it runs.
-		// NOTE: SparkNonRigidFusion does not accept -c / -cl (compression, compressionLevel) — it
-		// hardcodes ZstandardCompression(3) with no CLI flag — so those keys are recorded by the
-		// GUI exporter but intentionally not mapped here. --multiRes is also omitted: the GUI always
-		// records an explicit "-ds" pyramid when multi-resolution is on (same convention as
-		// create-fusion-container above), so --multiRes would be redundant.
-		final Recipe nonRigidRun = new Recipe(
-				"nonrigid-fusion", true,
-				new FlagGroup[]{ N5_OUTPUT_CONTAINER },
-				new String[]{ "blockScale", "--blockScale" },
-				new String[]{ "pixelType", "-p" },
-				new String[]{ "minIntensity", "--minIntensity" },
-				new String[]{ "maxIntensity", "--maxIntensity" },
-				new String[]{ "boundingBox", "-b" },
-				new String[]{ "bdvFirst", "--bdv" },
-				new String[]{ "xmlOut", "-xo" },
-				new String[]{ "n5Dataset", "-d" },
-				new String[]{ "interestPoints", "-ip" },
-				new String[]{ "preserveAnisotropy", "--preserveAnisotropy" },
-				new String[]{ "anisotropyFactor", "--anisotropyFactor" },
-				new String[]{ "downsampling", "-ds" },
-				new String[]{ "shardSize", "--shardSize" }
-		);
-		nonRigidRun.requiresNonRigid = true;
-		nonRigidRun.repeatKeys = Collections.singleton( "interestPoints" );
-		fusion.add( nonRigidRun );
 		r.put( "fusion", fusion );
 
 		// intensity-adjustment is intentionally NOT registered: its Spark equivalent is a two-stage
@@ -506,7 +474,6 @@ public class ActionToSparkCli
 		final ArrayList<String> out = new ArrayList<>( recipes.size() );
 		final Map<String,String> params = new LinkedHashMap<>( record.getParams() );
 		expandViewSetupCompaction( params );
-		final boolean nonRigid = nonRigid( params );
 
 		// "Around median"/"Weakest" detection limits have no Spark CLI equivalent (--maxSpots only
 		// supports brightest-N, see the "maxSpots" mapping in the detect-interestpoints recipe) and
@@ -574,16 +541,14 @@ public class ActionToSparkCli
 		}
 
 		// every UNSUPPORTED_VALUES entry that fired for this action: whole-command ones already made
-		// their recipe skip itself (see matchRecipe/solverRecipe.skipWhen, both built from this same
-		// table); flag-only ones (e.g. GAUSS_FIT) are omitted below in renderOne(). Either way, say why.
+		// their recipe skip itself (see the skipWhen of the match, solver and fusion recipes, all built
+		// from this same table); flag-only ones (e.g. GAUSS_FIT) are omitted below in renderOne(). Either way, say why.
 		for ( final UnsupportedValue u : UNSUPPORTED_VALUES )
 			if ( u.value.equals( params.get( u.key ) ) )
 				warnUntranslated( out, u.message );
 
 		for ( final Recipe recipe : recipes )
 		{
-			if ( recipe.requiresNonRigid != null && recipe.requiresNonRigid != nonRigid )
-				continue;
 			if ( recipe.skipWhen != null && recipe.skipWhen.test( params ) )
 				continue;
 			out.add( renderOne( recipe, params, xmlPath ) );
@@ -730,12 +695,6 @@ public class ActionToSparkCli
 			return false;
 		final String storage = params.get( "storage" );
 		return storage == null || storage.isEmpty() || "ZARR".equalsIgnoreCase( storage );
-	}
-
-	/** True when the recorded fusion action ran the TPS nonrigid pathway (labels selected in GUI). */
-	private static boolean nonRigid( final Map<String,String> params )
-	{
-		return "true".equalsIgnoreCase( params.get( "nonRigid" ) );
 	}
 
 	private static String quote( final String s )

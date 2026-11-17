@@ -127,8 +127,6 @@ public class FusionGUI implements FusionExportInterface
 	protected double avgAnisoF;
 	protected int imgExport = defaultImgExportAlgorithm;
 
-	protected NonRigidParametersGUI nrgui;
-
 	static
 	{
 		IOFunctions.printIJLog = true;
@@ -216,8 +214,6 @@ public class FusionGUI implements FusionExportInterface
 	public double minIntensity() { return min; }
 	public double maxIntensity() { return max; }
 
-	public NonRigidParametersGUI getNonRigidParameters() { return nrgui; }
-
 	@Override
 	public double getDownsampling(){ return downsampling; }
 
@@ -304,8 +300,7 @@ public class FusionGUI implements FusionExportInterface
 
 	public boolean queryDetails()
 	{
-		final boolean enableNonRigid = NonRigidParametersGUI.enableNonRigid;
-		final Choice boundingBoxChoice, pixelTypeChoice, /*cachingChoice, */nonrigidChoice, splitChoice;
+		final Choice boundingBoxChoice, pixelTypeChoice, /*cachingChoice, */splitChoice;
 		final TextField downsampleField;
 		final Checkbox anisoCheckbox;
 
@@ -342,18 +337,6 @@ public class FusionGUI implements FusionExportInterface
 		//gd.addChoice( "Image ", FusionTools.imgDataTypeChoice, FusionTools.imgDataTypeChoice[ defaultCache ] );
 		//cachingChoice = PluginHelper.isHeadless() ? null : (Choice)gd.getChoices().lastElement();
 		//gd.addMessage( "We advise using VIRTUAL for saving at TIFF, and CACHED for saving as HDF5 if memory is low", GUIHelper.smallStatusFont, GUIHelper.neutral );
-
-		this.nrgui = new NonRigidParametersGUI( spimData, views );
-		if ( enableNonRigid )
-		{
-			this.nrgui.addQuery( gd );
-			nonrigidChoice = PluginHelper.isHeadless() ? null : (Choice)gd.getChoices().lastElement();
-		}
-		else
-		{
-			this.nrgui.isActive = false;
-			nonrigidChoice = null;
-		}
 
 		//gd.addCheckbox( "Blend images smoothly", defaultUseBlending );
 		//gd.addCheckbox( "Use content based fusion (warning, slow)", defaultUseContentBased );
@@ -397,7 +380,6 @@ public class FusionGUI implements FusionExportInterface
 					downsampleField,
 					pixelTypeChoice,
 					//cachingChoice,
-					nonrigidChoice,
 					//contentbasedCheckbox,
 					anisoCheckbox,
 					splitChoice,
@@ -439,12 +421,6 @@ public class FusionGUI implements FusionExportInterface
 		//defineMinMax = defaultDefineMinMax = gd.getNextBoolean();
 		//cacheType = defaultCache = gd.getNextChoiceIndex();
 
-		if ( enableNonRigid )
-		{
-			if ( !this.nrgui.parseQuery( gd, false ) )
-				return false;
-		}
-
 		if ( hasIntensityAdjustments )
 		{
 			adjustIntensities = defaultAdjustIntensities = gd.getNextBoolean();
@@ -462,10 +438,6 @@ public class FusionGUI implements FusionExportInterface
 
 		splittingType = defaultSplittingType = gd.getNextChoiceIndex();
 		imgExport = defaultImgExportAlgorithm = gd.getNextChoiceIndex();
-
-		if ( this.nrgui.isActive() && this.nrgui.userSelectedAdvancedParameters() )
-			if ( !this.nrgui.advancedParameters() )
-				return false;
 
 		if ( pixelType > 0 )
 		{
@@ -503,17 +475,6 @@ public class FusionGUI implements FusionExportInterface
 		IOFunctions.println( "Image Export: " + imgExportDescriptions[ imgExport ] );
 		IOFunctions.println( "ImgLoader.isVirtual(): " + isImgLoaderVirtual() );
 		IOFunctions.println( "ImgLoader.isMultiResolution(): " + isMultiResolution() );
-
-		IOFunctions.println( "Non-Rigid active: " + this.nrgui.isActive() );
-		if ( this.nrgui.isActive() )
-		{
-			IOFunctions.println( "Non-Rigid alpha: " + this.nrgui.getAlpha() );
-			IOFunctions.println( "Non-Rigid cpd: " + this.nrgui.getControlPointDistance() );
-			IOFunctions.println( "Non-Rigid showDistanceMap: " + this.nrgui.showDistanceMap() );
-			IOFunctions.println( "Non-Rigid nonRigidAcrossTime: " + this.nrgui.nonRigidAcrossTime() );
-			for ( final String label : this.nrgui.getLabels() )
-				IOFunctions.println( "Non-Rigid Label: " + label );
-		}
 
 		return true;
 	}
