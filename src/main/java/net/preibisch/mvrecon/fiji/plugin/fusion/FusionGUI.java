@@ -64,6 +64,7 @@ import net.preibisch.mvrecon.process.export.ImgExport;
 import net.preibisch.mvrecon.process.export.OpenSeaDragon;
 import net.preibisch.mvrecon.process.export.Save3dTIFF;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -79,15 +80,33 @@ public class FusionGUI implements FusionExportInterface
 	public static String[] interpolationTypes = new String[]{ "Nearest Neighbor", "Linear Interpolation" };
 	public static int defaultInterpolation = 1;
 
+	/**
+	 * How the views are combined per pixel. The order is the order of {@link #fusionTypes}, the texts of the dialog
+	 * (which macros record), so new types are added at the end.
+	 * <p>
+	 * There are two rules by which one view wins a pixel: {@link #CLOSEST_PIXEL_WINS} (the view whose center is
+	 * closest) and {@link #DEEPEST_INSIDE_WINS} (the view in which the pixel lies deepest inside, i.e. farthest from
+	 * the faces of the view; made for sheared tiles, whose data is a parallelepiped: no distance to a center puts
+	 * the seam between two tiles that continue each other along the scan direction parallel to their faces). A fusion
+	 * uses one rule for all its views.
+	 */
 	public enum FusionType {
 		AVG, AVG_BLEND, AVG_CONTENT, AVG_BLEND_CONTENT, MAX_INTENSITY, LOWEST_VIEWID_WINS, HIGHEST_VIEWID_WINS,
-		CLOSEST_PIXEL_WINS
+		CLOSEST_PIXEL_WINS, DEEPEST_INSIDE_WINS
 	}
 
 	public static String[] fusionTypes = new String[] { "Avg", "Avg, Blending", "Avg, Content Based",
 			"Avg, Blending & Content Based", "Max intensity", "First Tile Wins (lowest ViewSetupId)",
-			"Last Tile Wins (highest ViewSetupId)", "Pixel Closest To Its Tile Center Wins" };
+			"Last Tile Wins (highest ViewSetupId)", "Pixel Closest To Its Tile Center Wins",
+			"Pixel Deepest Inside Its View Wins (sheared views)" };
 	public static int defaultFusionType = 1;
+
+	/**
+	 * The fusion type the dialog preselects when sheared views are selected: {@link FusionType#DEEPEST_INSIDE_WINS}
+	 * until another one was chosen for sheared views. It is kept apart from {@link #defaultFusionType}, so that a
+	 * fusion of sheared views does not change what is preselected for other datasets.
+	 */
+	public static int defaultFusionTypeSheared = FusionType.DEEPEST_INSIDE_WINS.ordinal();
 
 	public static String[] pixelTypes1 = new String[]{ "32-bit floating point", "16-bit unsigned integer", "8-bit unsigned integer" };
 	public static int defaultPixelType = 0;
@@ -312,6 +331,10 @@ public class FusionGUI implements FusionExportInterface
 
 		final boolean hasIntensityAdjustments = spimData.getIntensityAdjustments().containsAny( views );
 
+		// sheared (stage-scanned) views: "deepest inside" is preselected, see ShearedViews for what else differs
+		final boolean sheared = ShearedViews.anySheared( views, spimData.getSequenceDescription().getViewDescriptions() );
+		final int fusionTypeDefault = sheared ? defaultFusionTypeSheared : defaultFusionType;
+
 		final GenericDialog gd = new GenericDialog( "Image Fusion" );
 		Label label1 = null, label2 = null;
 
@@ -327,7 +350,7 @@ public class FusionGUI implements FusionExportInterface
 
 		gd.addChoice( "Interpolation", interpolationTypes, interpolationTypes[ defaultInterpolation ] );
 
-		gd.addChoice( "Fusion_type", fusionTypes, fusionTypes[ defaultFusionType ] );
+		gd.addChoice( "Fusion_type", fusionTypes, fusionTypes[ fusionTypeDefault ] );
 
 		gd.addChoice( "Pixel_type", pixelTypes1, pixelTypes1[ defaultPixelType ] );
 		pixelTypeChoice = PluginHelper.isHeadless() ? null : (Choice)gd.getChoices().lastElement();
@@ -416,7 +439,7 @@ public class FusionGUI implements FusionExportInterface
 			downsampling = Double.NaN;
 
 		interpolation = defaultInterpolation = gd.getNextChoiceIndex();
-		fusionType = defaultFusionType = gd.getNextChoiceIndex();
+		fusionType = gd.getNextChoiceIndex(); // becomes the default below, if it can be used
 		pixelType = defaultPixelType = gd.getNextChoiceIndex();
 		//defineMinMax = defaultDefineMinMax = gd.getNextBoolean();
 		//cacheType = defaultCache = gd.getNextChoiceIndex();
@@ -438,6 +461,29 @@ public class FusionGUI implements FusionExportInterface
 
 		splittingType = defaultSplittingType = gd.getNextChoiceIndex();
 		imgExport = defaultImgExportAlgorithm = gd.getNextChoiceIndex();
+
+		if ( sheared )
+		{
+			// the warnings about sheared views are logged once per fusion run
+			ShearedViews.resetWarnings();
+
+			final String refused = ShearedViews.refusal( getFusionType() );
+
+			if ( refused != null )
+			{
+				IOFunctions.println( refused );
+				return false;
+			}
+
+			if ( getFusionType() == FusionType.CLOSEST_PIXEL_WINS )
+				ShearedViews.warnOnce( ShearedViews.closestPixelWinsWarning );
+
+			defaultFusionTypeSheared = fusionType;
+		}
+		else
+		{
+			defaultFusionType = fusionType;
+		}
 
 		if ( pixelType > 0 )
 		{

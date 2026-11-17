@@ -286,6 +286,9 @@ public class BlkThinPlateSplineFusion
 			case AVG_BLEND_CONTENT:
 			case AVG_CONTENT:
 				throw new UnsupportedOperationException();
+			case DEEPEST_INSIDE_WINS:
+				// the rule of the affine fusion for sheared tiles; the thin-plate-spline fusion has its own closest-pixel rule only
+				throw new UnsupportedOperationException( "The fusion type " + fusionType + " is not available for the thin-plate-spline fusion yet." );
 			default:
 				throw new IllegalStateException();
 			}

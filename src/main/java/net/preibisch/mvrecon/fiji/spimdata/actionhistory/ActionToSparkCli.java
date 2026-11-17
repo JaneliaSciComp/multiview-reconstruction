@@ -421,6 +421,8 @@ public class ActionToSparkCli
 		// FusionMethod.THIN_PLATE_SPLINE is a split-dataset (oct-tree) capability
 		// (BlkThinPlateSplineFusion) that Image_Fusion/ExportN5Api never wires up today, so this
 		// path can only ever run as Spark's default AFFINE. Revisit once the GUI can drive TPS here.
+		// "fusion" is recorded as the name of the FusionGUI.FusionType constant, and the values of Spark's -f are the
+		// names of that same enum: AVG, AVG_BLEND, ..., CLOSEST_PIXEL_WINS and, for sheared tiles, DEEPEST_INSIDE_WINS.
 		final Recipe fusionRun = new Recipe(
 				"fusion", false, // fusion uses container metadata, not -x
 				new String[]{ "n5Path", "-o" },

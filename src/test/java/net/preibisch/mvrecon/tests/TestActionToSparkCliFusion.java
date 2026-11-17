@@ -34,6 +34,8 @@ import org.junit.jupiter.api.Test;
 
 import mpicbg.spim.data.sequence.ViewId;
 import net.preibisch.mvrecon.fiji.plugin.Image_Fusion;
+import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
+import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionHistoryRecorder;
 import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionRecord;
 import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionToSparkCli;
 
@@ -95,6 +97,28 @@ public class TestActionToSparkCliFusion
 		// what only the removed nonrigid-fusion command took is not rendered
 		for ( final String line : lines )
 			assertFalse( line.contains( "256,256,128" ) || line.contains( " /0" ) || line.contains( "nonrigid" ), line );
+	}
+
+	/**
+	 * The fusion type is recorded by the name of its constant (what Image_Fusion puts into the record) and rendered
+	 * as the value of {@code -f}, whose values in BigStitcher-Spark are the names of the same enum: also the rule for
+	 * sheared tiles, {@code DEEPEST_INSIDE_WINS}
+	 */
+	@Test
+	public void testFusionTypes()
+	{
+		for ( final FusionType type : FusionType.values() )
+		{
+			final LinkedHashMap< String, String > params = fusionParams();
+			ActionHistoryRecorder.put( params, "fusion", type );
+
+			final List< String > lines = render( params );
+
+			assertEquals( 2, lines.size(), type + ": " + lines );
+			assertEquals( "./fusion -o /data/fused.zarr -s ZARR -f " + type.name(), lines.get( 1 ) );
+		}
+
+		assertEquals( "DEEPEST_INSIDE_WINS", FusionType.values()[ FusionType.values().length - 1 ].name() );
 	}
 
 	@Test

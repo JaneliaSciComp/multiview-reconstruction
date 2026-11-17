@@ -60,6 +60,7 @@ import net.imglib2.view.IntervalView;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.intensity.Coefficients;
@@ -71,8 +72,11 @@ public class BlkAffineFusion
 {
 	/**
 	 * TODO javadoc
-	 *
-	 *
+	 * <p>
+	 * Sheared (stage-scanned) views, whose images are padded with zeros, are fused from their valid region only, see
+	 * {@link ShearedViews}; they can be mixed with other views, and every fusion type but the content-based ones
+	 * (which are refused with an {@code IllegalArgumentException}) can be used. If no view overlaps the
+	 * {@code fusionInterval}, the result is an image without data (0 everywhere).
 	 *
 	 * @param converter
 	 * 		converts from FloatType to the output type. Maybe null,
@@ -172,23 +176,34 @@ public class BlkAffineFusion
 		else
 			Collections.sort( sortedViewIds, (c1,c2) -> Integer.compare( fusionMap.get( c1.getViewSetupId() ), fusionMap.get( c2.getViewSetupId() ) ) );
 
+		// sheared views: their images (canvases) are padded with zeros, see ShearedViews
+		if ( ShearedViews.anySheared( viewIds, viewDescriptions ) )
+		{
+			final String refused = ShearedViews.refusal( fusionType );
+
+			if ( refused != null )
+				throw new IllegalArgumentException( refused );
+
+			if ( fusionType == FusionType.CLOSEST_PIXEL_WINS )
+				ShearedViews.warnOnce( ShearedViews.closestPixelWinsWarning );
+		}
+
 		// Which views to process (use un-altered bounding box and registrations).
 		// Final filtering happens per Cell.
 		// Here we just pre-filter everything outside the fusionInterval.
-		final Overlap overlap = new Overlap(
-				sortedViewIds,
-				viewRegistrations,
-				viewDimensions,
-				LazyFusionTools.defaultAffineExpansion,
-				is2d ? 2 : 3 )
-				.filter( fusionInterval )
-				.offset( fusionInterval.minAsLongArray() );
+		// A view is asked where its extent is: for a sheared view the raw box in the canvas, a
+		// parallelepiped, not the box of the canvas, so that it is not opened where it has no data.
+		final List< ? extends ViewId > overlappingViewIds =
+				overlap( sortedViewIds, viewRegistrations, viewDescriptions, is2d ).filter( fusionInterval ).getViewIds();
 
-		final List< BlockSupplier< FloatType > > images = new ArrayList<>( overlap.numViews() );
-		final List< BlockSupplier< FloatType > > weights = new ArrayList<>( overlap.numViews() );
-		final List< BlockSupplier< UnsignedByteType > > masks = new ArrayList<>( overlap.numViews() );
+		// the views that are fused: those of overlappingViewIds that have data that can be used
+		final List< ViewId > fusedViewIds = new ArrayList<>( overlappingViewIds.size() );
 
-		for ( final ViewId viewId : overlap.getViewIds() )
+		final List< BlockSupplier< FloatType > > images = new ArrayList<>( overlappingViewIds.size() );
+		final List< BlockSupplier< FloatType > > weights = new ArrayList<>( overlappingViewIds.size() );
+		final List< BlockSupplier< UnsignedByteType > > masks = new ArrayList<>( overlappingViewIds.size() );
+
+		for ( final ViewId viewId : overlappingViewIds )
 		{
 			final AffineTransform3D model = viewRegistrations.get( viewId ).copy();
 
@@ -200,7 +215,43 @@ public class BlkAffineFusion
 
 			final AffineTransform3D transform = concatenateBoundingBoxOffset( model, fusionInterval );
 
-			final Coefficients stored = intensityAdjustmentCoefficients == null ? null : intensityAdjustmentCoefficients.get( viewId );
+			// Where the view has data that may be used, as a box and the transformation of its coordinates
+			// to the fused image: mask, blending and distance are evaluated on it. It is the image itself,
+			// except for a sheared view: its image is the canvas of the opened pyramid level (which is what
+			// is interpolated), its data the raw box of that level, and its valid region the raw box without
+			// a border of the integer shear of that level, so that no padding is ever interpolated.
+			final ShearGeometry.Level shearLevel = ShearedViews.level( viewDescriptions.get( viewId ).getViewSetup(), usedDownsampleFactors, inputImg );
+			final Interval box;
+			final AffineTransform3D boxTransform;
+
+			if ( shearLevel == null )
+			{
+				box = inputImg;
+				boxTransform = transform;
+			}
+			else
+			{
+				if ( !ShearedViews.hasValidRegion( shearLevel ) )
+				{
+					IOFunctions.println( "WARNING: the sheared view " + Group.pvid( viewId ) + " is left out of the fusion, it has no valid region at the downsampling "
+							+ Util.printCoordinates( usedDownsampleFactors ) + " (" + shearLevel + "): it is not wider than twice its integer shear." );
+					continue;
+				}
+
+				box = shearLevel.validRawBox();
+				boxTransform = ShearedViews.rawToTarget( shearLevel, inputImg, transform );
+			}
+
+			fusedViewIds.add( viewId );
+
+			Coefficients stored = intensityAdjustmentCoefficients == null ? null : intensityAdjustmentCoefficients.get( viewId );
+
+			if ( stored != null && shearLevel != null )
+			{
+				// the coefficients lie over the raw stack, their lookup in the canvas is not written yet
+				ShearedViews.warnOnce( ShearedViews.intensityCoefficientsWarning );
+				stored = null;
+			}
 
 			// coefficients matched on unbleached intensities apply to unbleached intensities (as the preview does it):
 			// model maps the opened (downsampled) image to global
@@ -219,7 +270,13 @@ public class BlkAffineFusion
 			final float[] border = Util.getArrayFromValue( FusionTools.defaultBlendingBorder, 3 );
 
 			// adjust both for z-scaling (anisotropy), downsampling, and registrations itself
+			// (for a sheared view too from the transformation of its image, the canvas: the conversion reads
+			// the transformation as a rigid one times a scaling, which the integer shear is not; the range
+			// is then applied on the raw box, where the ramp starts at the border of the valid region)
 			FusionTools.adjustBlending( viewDimensions.get( viewId ), Group.pvid( viewId ), blending, border, model );
+
+			if ( shearLevel != null )
+				ShearedViews.limitBorder( shearLevel, border );
 
 			// adjust content-based for downsampling
 			final double[] sigma1 = Util.getArrayFromValue( ContentBased.defaultContentBasedSigma1, 3 );
@@ -229,21 +286,26 @@ public class BlkAffineFusion
 			switch ( fusionType )
 			{
 			case AVG:
-				weights.add( Masking.create( inputImg, border, transform ).andThen( Convert.convert( new FloatType() ) ) );
+				weights.add( Masking.create( box, border, boxTransform ).andThen( Convert.convert( new FloatType() ) ) );
 				break;
 			case AVG_BLEND:
-				weights.add( Blending.create( inputImg, border, blending, transform ) );
+				weights.add( Blending.create( box, border, blending, boxTransform ) );
 				break;
 			case MAX_INTENSITY:
 			case LOWEST_VIEWID_WINS:
-				masks.add( Masking.create( inputImg, border, transform ) );
+				masks.add( Masking.create( box, border, boxTransform ) );
 				break;
 			case HIGHEST_VIEWID_WINS:
-				masks.add( Masking.create( inputImg, border, transform ) );
+				masks.add( Masking.create( box, border, boxTransform ) );
 				break;
 			case CLOSEST_PIXEL_WINS:
 				// squared distance to the view center in fused coordinates; smallest distance wins
-				weights.add( Distance.create( inputImg, transform ) );
+				weights.add( Distance.create( box, boxTransform ) );
+				break;
+			case DEEPEST_INSIDE_WINS:
+				// how deep inside its view a pixel is; among the views that are valid (mask) the deepest wins
+				masks.add( Masking.create( box, border, boxTransform ) );
+				weights.add( DeepestInsideWins.weight( box, border, boxTransform ) );
 				break;
 			case AVG_BLEND_CONTENT:
 				final BlockSupplier< FloatType > cb1 = ContentBased.create( inputImg, sigma1, sigma2, ContentBased.defaultScale );
@@ -273,6 +335,14 @@ public class BlkAffineFusion
 			}
 		}
 
+		// no view has data in the fusionInterval (the combiners need at least one view)
+		if ( fusedViewIds.isEmpty() )
+			return convertToOutputType( new Zeros(), converter, type );
+
+		// which of the fused views a block has to ask, relative to the fusionInterval
+		final Overlap overlap = overlap( fusedViewIds, viewRegistrations, viewDescriptions, is2d )
+				.offset( fusionInterval.minAsLongArray() );
+
 		final BlockSupplier< FloatType > floatBlocks;
 		switch ( fusionType )
 		{
@@ -294,6 +364,9 @@ public class BlkAffineFusion
 		case CLOSEST_PIXEL_WINS:
 			floatBlocks = ClosestPixelWins.of( images, weights, overlap );
 			break;
+		case DEEPEST_INSIDE_WINS:
+			floatBlocks = DeepestInsideWins.of( images, masks, weights, overlap );
+			break;
 		default:
 			// should never happen
 			throw new IllegalStateException();
@@ -308,6 +381,36 @@ public class BlkAffineFusion
 
 		return blocks;
 		//return BlockAlgoUtils.cellImg( blocks, fusionInterval.dimensionsAsLongArray(), blockSize );
+	}
+
+	/**
+	 * Which views a block has to ask, in the (un-altered) coordinates the registrations map to: those whose bounding
+	 * box, expanded by {@link LazyFusionTools#defaultAffineExpansion}, it intersects. The bounding box of a view is the
+	 * one of its extent ({@link LazyFusionTools#viewBounds}); a sheared view, whose extent is a parallelepiped in an
+	 * image that is padded with zeros, is only asked by the blocks that intersect that extent
+	 * ({@link LazyFusionTools#viewExtent}).
+	 *
+	 * @param viewIds
+	 * 		the views in the order of the fusion
+	 * @param viewRegistrations
+	 * 		the registrations of the views
+	 * @param viewDescriptions
+	 * 		the descriptions of the views
+	 * @param is2d
+	 * 		whether all views are 2-dimensional (z is then not tested)
+	 */
+	static Overlap overlap(
+			final List< ? extends ViewId > viewIds,
+			final Map< ViewId, ? extends AffineTransform3D > viewRegistrations,
+			final Map< ViewId, ? extends BasicViewDescription< ? > > viewDescriptions,
+			final boolean is2d )
+	{
+		return new Overlap(
+				viewIds,
+				LazyFusionTools.assembleBounds( viewIds, viewRegistrations, viewDescriptions, 0 ),
+				LazyFusionTools.defaultAffineExpansion,
+				is2d ? 2 : 3,
+				LazyFusionTools.assembleExtents( viewIds, viewRegistrations, viewDescriptions ) );
 	}
 
 	protected static < T extends NativeType< T > > BlockSupplier< T > convertToOutputType(

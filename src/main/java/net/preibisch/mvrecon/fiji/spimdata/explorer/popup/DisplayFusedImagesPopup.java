@@ -56,6 +56,7 @@ import net.preibisch.mvrecon.process.boundingbox.BoundingBoxTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools.ImgDataType;
 import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.export.DisplayImage;
@@ -221,6 +222,10 @@ public class DisplayFusedImagesPopup extends JMenu implements ExplorerWindowSeta
 									? ( ( SpimData2 ) spimData ).getIntensityAdjustments().getCoefficients( true ) : null;
 					IOFunctions.println( intensity == null ? "No intensity correction stored for these views; fusing the images as they are."
 							: "Applying the stored intensity correction (Adjust Intensities)." );
+
+					// what the fusion has to say about sheared views (e.g. that it does not apply the intensity correction
+					// to them yet) is logged once per run, and each display is a run
+					ShearedViews.resetWarnings();
 
 					// same block-based fusion as Image Fusion (overlap is pre-filtered once, not per block)
 					final BlockSupplier<FloatType> fused = BlkAffineFusion.init(
