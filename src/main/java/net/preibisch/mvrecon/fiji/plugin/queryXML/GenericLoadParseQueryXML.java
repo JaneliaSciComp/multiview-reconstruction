@@ -63,6 +63,8 @@ import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.plugin.util.PluginHelper;
 import net.preibisch.mvrecon.fiji.spimdata.EmptyEntity;
 import net.preibisch.mvrecon.fiji.spimdata.NamePattern;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import util.URITools;
@@ -157,30 +159,7 @@ public abstract class GenericLoadParseQueryXML<
 	 */
 	public AS getData()
 	{
-		final L loader = data.getSequenceDescription().getImgLoader();
-
-		final URI uri;
-
-		if ( N5ImageLoader.class.isInstance( loader ) )
-		{
-			uri = ((N5ImageLoader)loader).getN5URI();
-		}
-		else if ( SplitViewerImgLoader.class.isInstance( loader ) )
-		{
-			BasicImgLoader underlyingLoader = loader;
-
-			while ( SplitViewerImgLoader.class.isInstance( underlyingLoader = ((SplitViewerImgLoader)underlyingLoader ).getUnderlyingImgLoader() ) ) {}
-
-			
-			if ( N5ImageLoader.class.isInstance( underlyingLoader ) )
-				uri = ((N5ImageLoader)underlyingLoader).getN5URI();
-			else
-				uri = null;
-		}
-		else
-		{
-			uri = null;
-		}
+		final URI uri = containerURI( data.getSequenceDescription().getImgLoader() );
 
 		//System.out.println( "ImageLoader URI: " + uri );
 
@@ -195,7 +174,28 @@ public abstract class GenericLoadParseQueryXML<
 
 		return data;
 	}
-	
+
+	/**
+	 * The location of the N5 / OME-ZARR container whose loader the fetcher threads and the prefetching of a dataset
+	 * reach ({@link URITools#setNumFetcherThreads}, {@link URITools#prefetch}): the dataset's image loader itself, or
+	 * the one below the loaders of split views and of sheared (stage-scanned) views, which pass both on.
+	 *
+	 * @param loader - the image loader of a dataset
+	 * @return the location of its container, null if the dataset is not read from N5 / OME-ZARR that way
+	 */
+	public static URI containerURI( final BasicImgLoader loader )
+	{
+		BasicImgLoader underlyingLoader = loader;
+
+		while ( SplitViewerImgLoader.class.isInstance( underlyingLoader ) || ShearViewerImgLoader.class.isInstance( underlyingLoader ) )
+			underlyingLoader = WrappedImgLoaders.below( underlyingLoader );
+
+		if ( N5ImageLoader.class.isInstance( underlyingLoader ) )
+			return ((N5ImageLoader)underlyingLoader).getN5URI();
+		else
+			return null;
+	}
+
 	/**
 	 * @return The location of the xml file
 	 */

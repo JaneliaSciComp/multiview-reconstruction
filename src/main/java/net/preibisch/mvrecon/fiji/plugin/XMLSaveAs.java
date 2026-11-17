@@ -28,11 +28,12 @@ import bdv.img.hdf5.Hdf5ImageLoader;
 import bdv.img.n5.N5ImageLoader;
 import fiji.util.gui.GenericDialogPlus;
 import ij.plugin.PlugIn;
-import mpicbg.spim.data.sequence.ImgLoader;
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.plugin.queryXML.LoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
 import util.URITools;
 
@@ -59,11 +60,22 @@ public class XMLSaveAs implements PlugIn
 		}
 	}
 
+	/**
+	 * @param imgLoader - the image loader of a dataset
+	 * @return whether the XML of the dataset can be saved in another location than its image data: if the images are
+	 * 		read from HDF5/N5/ZARR, also through the loader of sheared (stage-scanned) views
+	 */
+	public static boolean canSaveElsewhere( final BasicImgLoader imgLoader )
+	{
+		// a sheared dataset is asked as the same dataset unsheared
+		final BasicImgLoader loader = WrappedImgLoaders.belowShear( imgLoader );
+
+		return N5ImageLoader.class.isInstance( loader ) || Hdf5ImageLoader.class.isInstance( loader );
+	}
+
 	public static URI saveAs( final SpimData2 data, final String suggestedFileName )
 	{
-		final ImgLoader imgLoader = data.getSequenceDescription().getImgLoader();
-
-		if ( !N5ImageLoader.class.isInstance( imgLoader ) && !Hdf5ImageLoader.class.isInstance( imgLoader ) )
+		if ( !canSaveElsewhere( data.getSequenceDescription().getImgLoader() ) )
 		{
 			IOFunctions.println( "Saving the XML in a different location than the image data currently only works when it is re-saved as HDF5/N5/ZARR -- Consider resaving. Stopping." );
 			return null;

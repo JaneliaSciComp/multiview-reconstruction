@@ -49,6 +49,7 @@ import net.preibisch.mvrecon.Threads;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.interestpointdetection.DetectionRegions;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 import net.preibisch.mvrecon.process.validregion.BinaryMask;
@@ -130,7 +131,9 @@ public class DoG
 	}
 
 	/**
-	 * The detection of a view restricted to the regions that overlap other views (InterestPointParameters.regions): one
+	 * The detection of a view region by region: the regions that overlap other views (InterestPointParameters.regions),
+	 * and for a view with a valid region (a sheared view) the slabs that cover it (DetectionRegions), instead of its whole
+	 * zero-padded image: one
 	 * computeDoG call per region, expanded by one pixel and clipped to the image (findPeaks skips the outermost pixel of
 	 * its interval), in blocks no larger than the region (OverlappingRegions.cellSize), with the intensity range of the
 	 * whole view when none is set (computeDoG would otherwise normalize every region on its own); the lists are mapped
@@ -144,19 +147,22 @@ public class DoG
 	 * @param mipmapTransform - its transform to full resolution
 	 * @param anisotropy - the anisotropy of the opened image (DownsampleTools.anisotropyDoG), null = isotropic in pixels
 	 * @param valid - the valid region of the opened image (ValidRegion.of)
-	 * @param dog - the parameters (regions set)
+	 * @param regions - the regions of the opened image to detect in (DetectionRegions.of)
+	 * @param dog - the parameters
 	 * @param service - the executor
 	 * @return the detections of the view at full resolution, ids 0..n-1
 	 */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final double[] anisotropy, final ValidRegion valid, final DoGParameters dog, final ExecutorService service )
+	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final double[] anisotropy, final ValidRegion valid, final List< Interval > regions, final DoGParameters dog, final ExecutorService service )
 	{
 		final FinalInterval image = new FinalInterval( img );
-		final List< Interval > regions = dog.regions.intervals( vd, image, mipmapTransform );
+
+		// what the regions are, for the log
+		final String kind = dog.regions == null ? "slab(s) that cover its valid region" : valid.isEverything() ? "region(s) overlapping other views" : "region(s) overlapping other views (in slabs that cover its valid region)";
 
 		if ( regions.isEmpty() )
 		{
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " has no region overlapping another view, no interest points" );
+			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + ( dog.regions == null ? " has no valid pixel" : " has no region overlapping another view" ) + ", no interest points" );
 			return new ArrayList<>();
 		}
 
@@ -214,7 +220,7 @@ public class DoG
 
 		final ArrayList< InterestPoint > combined = OverlappingRegions.combine( perRegion, OverlappingRegions.combineDistance );
 
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + ": " + combined.size() + " interest points in " + regions.size() + " region(s) overlapping other views (" + ( OverlappingRegions.size( perRegion ) - combined.size() ) + " duplicate(s) where the regions overlap each other dropped)" );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + ": " + combined.size() + " interest points in " + regions.size() + " " + kind + " (" + ( OverlappingRegions.size( perRegion ) - combined.size() ) + " duplicate(s) where the regions overlap each other dropped)" );
 
 		return combined;
 	}
@@ -278,9 +284,14 @@ public class DoG
 
 				List< InterestPoint > ips;
 
+				// the regions to detect in: those overlapping other views if asked for, and for a view with a valid
+				// region the slabs that cover it instead of its whole (zero-padded) image; null = the whole image at once
+				final FinalInterval image = new FinalInterval( input.getA() );
+				final List< Interval > regions = DetectionRegions.of( image, valid, dog.regions == null ? null : dog.regions.intervals( vd, image, input.getB() ), dog.slabPlanes );
+
 				try
 				{
-					if ( dog.regions == null )
+					if ( regions == null )
 					{
 						ips = DoGImgLib2.computeDoG(
 								(RandomAccessible)Views.extendMirrorSingle( input.getA() ),
@@ -306,7 +317,7 @@ public class DoG
 					}
 					else
 					{
-						ips = detectInRegions( vd, input.getA(), input.getB(), anisotropy, valid, dog, service );
+						ips = detectInRegions( vd, input.getA(), input.getB(), anisotropy, valid, regions, dog, service );
 					}
 				}
 				finally

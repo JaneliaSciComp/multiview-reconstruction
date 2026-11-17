@@ -45,6 +45,7 @@ import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.universe.StorageFormat;
 
+import bdv.ViewerImgLoader;
 import bdv.img.hdf5.Hdf5ImageLoader;
 import bdv.img.n5.N5ImageLoader;
 import mpicbg.spim.data.SpimDataException;
@@ -75,6 +76,8 @@ import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBoxes;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader.OMEZARREntry;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
@@ -242,8 +245,9 @@ public class SpimData2Tools
 				sequence.setImgLoader( new Hdf5ImageLoader( new File( URITools.fromURI( n5PathURI ) ), null, sequence) );
 			else if ( StorageFormat.ZARR.equals(storageType ) || StorageFormat.ZARR2.equals( storageType ) )// OME-ZARR
 			{
+				// for a dataset with sheared (stage-scanned) views: the loader of the raw stacks below the one that serves them
 				final AllenOMEZarrLoader oldLoader =
-						(AllenOMEZarrLoader)existingSpimData.getSequenceDescription().getImgLoader();
+						(AllenOMEZarrLoader)WrappedImgLoaders.belowShear( existingSpimData.getSequenceDescription().getImgLoader() );
 
 				final Map<ViewId, OMEZARREntry> viewIdToPath = new HashMap<>( oldLoader.getViewIdToPath() );
 				viewIdToPath.put( viewId, omeZarrEntry );
@@ -252,6 +256,11 @@ public class SpimData2Tools
 			}
 			else
 				throw new RuntimeException( storageType + " not supported." );
+
+			// the existing view setups keep their shear, so they have to be served by the loader of sheared views again
+			// (around the new loader, which holds their raw stacks; it reads the shears from the view setups)
+			if ( existingSpimData.getSequenceDescription().getImgLoader() instanceof ShearViewerImgLoader )
+				sequence.setImgLoader( new ShearViewerImgLoader( (ViewerImgLoader)sequence.getImgLoader(), sequence ) );
 
 			final SpimData2 spimDataNew =
 					new SpimData2(

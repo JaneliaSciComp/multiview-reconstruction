@@ -26,6 +26,7 @@ import java.util.Collection;
 
 import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.ViewDescription;
+import net.preibisch.mvrecon.process.interestpointdetection.DetectionRegions;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 
 public class InterestPointParameters
@@ -45,6 +46,13 @@ public class InterestPointParameters
 
 	/** the regions of the views to detect in (OverlappingRegions, "only in regions overlapping other views"); null = the whole view */
 	public OverlappingRegions regions = null;
+
+	/**
+	 * a view with a valid region (a sheared view, whose image is a zero-padded canvas) is detected in slabs of this many
+	 * planes, each as wide as the data of its planes (DetectionRegions), instead of over its whole image; 0 = no slabs.
+	 * The points are the same.
+	 */
+	public int slabPlanes = DetectionRegions.defaultSlabPlanes;
 
 	public InterestPointParameters() {}
 

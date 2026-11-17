@@ -80,6 +80,7 @@ import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
 
 public class URITools
@@ -563,6 +564,14 @@ public class URITools
 		else if ( SplitViewerImgLoader.class.isInstance( loader ) )
 		{
 			if ( ( ( SplitViewerImgLoader ) loader ).prefetch( threads ) != null )
+				return true;
+			else
+				return false;
+		}
+		else if ( ShearViewerImgLoader.class.isInstance( loader ) )
+		{
+			// the loader of sheared views passes it on to the loader of the raw stacks
+			if ( ( ( ShearViewerImgLoader ) loader ).prefetch( threads ) != null )
 				return true;
 			else
 				return false;

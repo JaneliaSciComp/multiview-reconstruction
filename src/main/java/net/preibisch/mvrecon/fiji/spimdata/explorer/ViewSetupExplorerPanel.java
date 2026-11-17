@@ -101,6 +101,7 @@ import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.ShowActionHistoryPopup
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SimpleHyperlinkPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SpecifyCalibrationPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.VisualizeDetectionsPopup;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.filemap2.FileMapImgLoaderLOCI2;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitMultiResolutionImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
@@ -150,7 +151,8 @@ public class ViewSetupExplorerPanel< AS extends SpimData2 > extends FilteredAndG
 	 */
 	protected boolean isSplitDataset()
 	{
-		final Object imgLoader = data.getSequenceDescription().getImgLoader();
+		// (a sheared dataset is asked as the same dataset unsheared)
+		final Object imgLoader = WrappedImgLoaders.belowShear( data.getSequenceDescription().getImgLoader() );
 		return imgLoader instanceof SplitViewerImgLoader || imgLoader instanceof SplitMultiResolutionImgLoader;
 	}
 

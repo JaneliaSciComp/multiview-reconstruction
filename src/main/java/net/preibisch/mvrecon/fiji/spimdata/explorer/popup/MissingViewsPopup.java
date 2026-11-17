@@ -50,6 +50,7 @@ import net.preibisch.mvrecon.fiji.spimdata.explorer.FilteredAndGroupedExplorerPa
 import net.preibisch.mvrecon.fiji.spimdata.explorer.ViewSetupExplorerPanel;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader.OMEZARREntry;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.CorrespondenceTools;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
@@ -415,7 +416,8 @@ public class MissingViewsPopup extends JMenu implements ExplorerWindowSetable
 		 */
 		private void listImageFilePaths( final SpimData2 data, final List< ViewId > viewIds )
 		{
-			final BasicImgLoader imgLoader = data.getSequenceDescription().getImgLoader();
+			// for sheared (stage-scanned) views: the loader of the raw stacks, whose files these are
+			final BasicImgLoader imgLoader = WrappedImgLoaders.belowShear( data.getSequenceDescription().getImgLoader() );
 
 			// Handle AllenOMEZarrLoader (ZARR)
 			if ( imgLoader instanceof AllenOMEZarrLoader )

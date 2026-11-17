@@ -93,6 +93,7 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunction;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.StitchingResults;
 
 public class SplittingTools
@@ -203,6 +204,30 @@ public class SplittingTools
 	}
 
 	/**
+	 * Sheared (stage-scanned) views cannot be split for now: a tile of the canvas of a sheared view is mostly padding,
+	 * and neither the split image loaders nor the interest points that are assigned to tiles know the shear. Splitting
+	 * splits every view of a dataset, so a dataset with a sheared view setup is refused as a whole;
+	 * {@link #splitImages} throws with this message before anything is changed, the "Split Views" plugin stops with it.
+	 *
+	 * @param data - the dataset to split
+	 * @return null if no view setup of the dataset is sheared, otherwise the message to refuse with
+	 */
+	public static String refuseSheared( final AbstractSpimData< ? > data )
+	{
+		final ArrayList< Integer > sheared = new ArrayList<>();
+
+		for ( final BasicViewSetup setup : data.getSequenceDescription().getViewSetupsOrdered() )
+			if ( Shear.isSheared( setup ) )
+				sheared.add( setup.getId() );
+
+		if ( sheared.isEmpty() )
+			return null;
+
+		return "Splitting is not possible for a dataset with sheared (stage-scanned) views: " + sheared.size() + " of " + data.getSequenceDescription().getViewSetupsOrdered().size() +
+				" view setups are sheared (e.g. view setup " + sheared.get( 0 ) + "). Sheared views cannot be split (yet); nothing was changed.";
+	}
+
+	/**
 	 * Group key identifying "the same view across channels": setups sharing angle, illumination and
 	 * tile differ only in channel and thus describe the same physical region, so they must be tiled
 	 * identically.
@@ -271,6 +296,12 @@ public class SplittingTools
 			final CorrespondenceSaver corrSaver,
 			final Set< Integer > driveByChannelIds )
 	{
+		// sheared views cannot be split: stop before anything is changed (the image loader is taken out below)
+		final String refusal = refuseSheared( spimData );
+
+		if ( refusal != null )
+			throw new IllegalArgumentException( refusal );
+
 		final TimePoints timepoints = spimData.getSequenceDescription().getTimePoints();
 
 		final List< ViewSetup > oldSetups = new ArrayList<>();
@@ -695,6 +726,10 @@ public class SplittingTools
 			final String splittingDescription,
 			final InterestPointSaver saver )
 	{
+		// callers that split setup by setup (BigStitcher-Spark) are stopped here as well, see refuseSheared()
+		if ( Shear.isSheared( oldSetup ) )
+			throw new IllegalArgumentException( "View setup " + oldSetup.getId() + " is sheared (stage-scanned). Sheared views cannot be split (yet)." );
+
 		final int oldID = oldSetup.getId();
 		final Tile oldTile = oldSetup.getTile();
 		int localNewTileId = 0;

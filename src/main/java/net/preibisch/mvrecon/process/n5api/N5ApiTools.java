@@ -82,6 +82,7 @@ import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.OMEZarrAttributes;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
@@ -1032,10 +1033,7 @@ public class N5ApiTools
 	 */
 	public static BasicImgLoader rawImgLoader( final BasicImgLoader imgLoader )
 	{
-		if ( imgLoader instanceof ShearViewerImgLoader )
-			return ( ( ShearViewerImgLoader ) imgLoader ).getUnderlyingImgLoader();
-		else
-			return imgLoader;
+		return WrappedImgLoaders.belowShear( imgLoader );
 	}
 
 	public static ArrayList< ViewSetup > assembleViewSetups(

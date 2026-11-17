@@ -42,6 +42,7 @@ import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.process.fusion.intensity.Coefficients;
 import net.preibisch.mvrecon.process.fusion.intensity.IntensityCorrection;
 import util.URITools;
@@ -231,9 +232,14 @@ public class IntensityAdjustments
 		modified = false;
 	}
 
-	/** the dataset's own format: N5 or HDF5 for those datasets, Zarr otherwise */
-	public static StorageFormat defaultFormat( final BasicImgLoader imgLoader )
+	/**
+	 * the dataset's own format: N5 or HDF5 for those datasets, Zarr otherwise; for a dataset with sheared (stage-scanned)
+	 * views the format of its raw stacks, i.e. what the same dataset has unsheared
+	 */
+	public static StorageFormat defaultFormat( final BasicImgLoader loader )
 	{
+		final BasicImgLoader imgLoader = WrappedImgLoaders.belowShear( loader );
+
 		if ( imgLoader instanceof AllenOMEZarrLoader )
 			return ( ( AllenOMEZarrLoader ) imgLoader ).getFormat() == StorageFormat.ZARR2 ? StorageFormat.ZARR2 : StorageFormat.ZARR;
 		if ( imgLoader instanceof N5ImageLoader )

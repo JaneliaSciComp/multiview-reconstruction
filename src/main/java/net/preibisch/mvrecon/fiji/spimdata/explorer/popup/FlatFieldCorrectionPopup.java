@@ -35,18 +35,22 @@ import javax.swing.JComponent;
 import javax.swing.JMenuItem;
 
 import fiji.util.gui.GenericDialogPlus;
+import mpicbg.spim.data.generic.AbstractSpimData;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.sequence.Channel;
 import mpicbg.spim.data.sequence.Illumination;
 import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.MultiResolutionImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.util.Pair;
+import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.ExplorerWindow;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.flatfield.DefaultFlatfieldCorrectionWrappedImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.flatfield.FlatfieldCorrectionWrappedImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.flatfield.LazyLoadingFlatFieldCorrectionMap;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.flatfield.MultiResolutionFlatfieldCorrectionWrappedImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 
 public class FlatFieldCorrectionPopup extends JMenuItem implements ExplorerWindowSetable
 {
@@ -67,6 +71,33 @@ public class FlatFieldCorrectionPopup extends JMenuItem implements ExplorerWindo
 		return this;
 	}
 
+	/**
+	 * The flat-field correction cannot be set up on a dataset with sheared (stage-scanned) views: this action wraps
+	 * the image loader of the dataset, which for such a dataset serves the re-indexed, zero-padded canvas and not the
+	 * camera frames the bright and dark images belong to (and the wrapper is no viewer loader, so it cannot be put
+	 * below the loader of the sheared views either). A flat-field correction that was set up BEFORE the views were
+	 * resaved as sheared is part of the resaved pixels and needs nothing.
+	 *
+	 * @param data - the dataset the flat-field correction is asked for
+	 * @return null if the dataset has no sheared view (the correction can be set up), otherwise the message to refuse
+	 * 		with
+	 */
+	public static String refuseSheared( final AbstractSpimData< ? > data )
+	{
+		final ArrayList< Integer > sheared = new ArrayList<>();
+
+		for ( final BasicViewSetup setup : data.getSequenceDescription().getViewSetupsOrdered() )
+			if ( Shear.isSheared( setup ) )
+				sheared.add( setup.getId() );
+
+		if ( sheared.isEmpty() )
+			return null;
+
+		return "The flat-field correction cannot be set up on a dataset with sheared (stage-scanned) views (" + sheared.size() + " sheared view setup(s), e.g. view setup " + sheared.get( 0 ) +
+				"): it would correct their re-indexed, zero-padded images instead of the camera frames. " +
+				"Set up the flat-field correction on the original dataset BEFORE resaving it as sheared; the resave then saves the corrected pixels. Nothing was changed.";
+	}
+
 	private class MyActionListener implements ActionListener
 	{
 
@@ -81,6 +112,15 @@ public class FlatFieldCorrectionPopup extends JMenuItem implements ExplorerWindo
 
 				if ( data == null )
 					return;
+
+				// sheared views: refused (see refuseSheared)
+				final String refusal = refuseSheared( data );
+
+				if ( refusal != null )
+				{
+					IOFunctions.println( refusal );
+					return;
+				}
 
 				final boolean alreadyFF = ( data.getSequenceDescription()
 						.getImgLoader() instanceof FlatfieldCorrectionWrappedImgLoader< ? > );

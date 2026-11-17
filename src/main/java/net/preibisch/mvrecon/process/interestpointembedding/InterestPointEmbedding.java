@@ -137,12 +137,14 @@ public class InterestPointEmbedding
 		final List< InterestPoint > points = new ArrayList<>( list.getInterestPointsCopy().values() );
 		points.sort( ( a, b ) -> Integer.compare( a.getId(), b.getId() ) );
 
-		final PatchExtractor.Pyramid pyramid = PatchExtractor.Pyramid.of( data.getSequenceDescription().getImgLoader(), view );
+		// with the valid region of the view; a sheared (stage-scanned) view is sampled in its true frame
+		final PatchExtractor.Pyramid pyramid = PatchExtractor.Pyramid.of( data.getSequenceDescription().getImgLoader(), vd );
 		final PatchExtractor extractor = new PatchExtractor( pyramid, voxelSize, detection, model.contract(), hasSigma( points ) );
 
 		IOFunctions.println( "(" + new java.util.Date( System.currentTimeMillis() ) + "): Embedding " + points.size() + " points of " + Group.pvid( view ) + ", label '" + base + "'" + ( base.equals( label ) ? "" : " (base of '" + label + "')" )
 				+ ": " + detection + ", " + ( extractor.usesPointSigma() ? "per-point sigma" : "the label's sigma" ) + ", pyramid of " + pyramid.numLevels() + " level(s), read floor level " + extractor.getFloorLevel()
-				+ ", voxel size " + voxelSize[ 0 ] + " x " + voxelSize[ 1 ] + " x " + voxelSize[ 2 ] );
+				+ ", voxel size " + voxelSize[ 0 ] + " x " + voxelSize[ 1 ] + " x " + voxelSize[ 2 ]
+				+ ( pyramid.isSheared() ? ", sheared view: the cubes are sampled in its deskewed frame" : "" ) );
 
 		return new Prepared( new ViewId( view.getTimePointId(), view.getViewSetupId() ), base, points, extractor );
 	}

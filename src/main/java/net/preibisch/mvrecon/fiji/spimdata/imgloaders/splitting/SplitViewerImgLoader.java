@@ -36,6 +36,7 @@ import mpicbg.spim.data.sequence.SequenceDescription;
 import net.imglib2.Dimensions;
 import net.imglib2.Interval;
 import net.imglib2.util.Cast;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 
 public class SplitViewerImgLoader implements ViewerImgLoader, MultiResolutionImgLoader
 {
@@ -166,6 +167,8 @@ public class SplitViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 			return ( (N5ImageLoader)underlyingImgLoader).prefetch( parallelism );
 		else if ( SplitViewerImgLoader.class.isInstance( underlyingImgLoader ) )
 			return ( (SplitViewerImgLoader) underlyingImgLoader ).prefetch( parallelism );
+		else if ( ShearViewerImgLoader.class.isInstance( underlyingImgLoader ) )
+			return ( (ShearViewerImgLoader) underlyingImgLoader ).prefetch( parallelism ); // passes it on to the loader of the raw stacks
 		else
 			return null;
 	}

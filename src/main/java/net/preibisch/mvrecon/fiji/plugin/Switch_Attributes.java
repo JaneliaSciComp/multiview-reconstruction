@@ -28,11 +28,13 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import ij.gui.GenericDialog;
 import ij.plugin.PlugIn;
 import mpicbg.spim.data.generic.base.Entity;
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.registration.ViewRegistrations;
 import mpicbg.spim.data.sequence.Angle;
@@ -53,10 +55,13 @@ import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.AllenOMEZarrLoader.OMEZARREntry;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.StitchingResults;
 
 public class Switch_Attributes implements PlugIn
@@ -72,6 +77,12 @@ public class Switch_Attributes implements PlugIn
 		attributes.add( Illumination.class );
 		attributes.add( Tile.class );
 		attributes.add( TimePoint.class );
+	}
+
+	/** whether two view setups are both not sheared or have the same shear (nominal shear and raw size) */
+	private static boolean sameShear( final ViewSetup a, final ViewSetup b )
+	{
+		return Objects.equals( ShearGeometry.of( a ), ShearGeometry.of( b ) );
 	}
 
 	public static SpimData2 switchAttributes( final SpimData2 data, final int in1, final int in2 )
@@ -162,14 +173,21 @@ public class Switch_Attributes implements PlugIn
 
 				final ViewSetup vsNew = new ViewSetup(vs.getId(), vs.getName(), vs.getSize(), vs.getVoxelSize(), newTile, newChannel, newAngle, newIllum );
 
-				// a sheared view stays sheared: the image loader, which is kept, reads the shear from the view setup
+				// a sheared view stays sheared: the image loader reads the shear from the view setup
 				Shear.set( vsNew, Shear.of( vs ) );
 
 				setupsNew.add( vsNew );
 			}
 
 			final SequenceDescription sdNew = new SequenceDescription( sd.getTimePoints(), setupsNew );
-			sdNew.setImgLoader( sd.getImgLoader() );
+
+			// the image loader is kept; the loader of sheared views is made anew around the same loader of the raw
+			// stacks, so that it reads the shears from the view setups of the new dataset (and not from the old ones,
+			// which a later change of a shear would not reach)
+			if ( ShearViewerImgLoader.class.isInstance( sd.getImgLoader() ) )
+				sdNew.setImgLoader( new ShearViewerImgLoader( ( (ShearViewerImgLoader)sd.getImgLoader() ).getUnderlyingImgLoader(), sdNew ) );
+			else
+				sdNew.setImgLoader( sd.getImgLoader() );
 
 			return new SpimData2( data.getBasePathURI(), sdNew, data.getViewRegistrations(),
 					data.getViewInterestPoints(),
@@ -181,7 +199,11 @@ public class Switch_Attributes implements PlugIn
 		else
 		{
 			// the second index refers to switching an attribute with a timepoint, this is different a problem
-			if ( !AllenOMEZarrLoader.class.isInstance( data.getSequenceDescription().getImgLoader() ) )
+			// (a sheared dataset is asked as the same dataset unsheared: the loader of its raw stacks decides)
+			final boolean isSheared = ShearViewerImgLoader.class.isInstance( sd.getImgLoader() );
+			final BasicImgLoader baseImgLoader = WrappedImgLoaders.belowShear( sd.getImgLoader() );
+
+			if ( !AllenOMEZarrLoader.class.isInstance( baseImgLoader ) )
 			{
 				IOFunctions.println( "Switching attributes with timepoints currently only works when the project is saved as OME-ZARR. Please re-save first.");
 				return null;
@@ -208,7 +230,8 @@ public class Switch_Attributes implements PlugIn
 
 					// if the dimensions are not equal we need to check if that's OK
 					// it is NOT OK if the rest of the attributes are the same
-					if ( !Intervals.equalDimensions( dim1, dim2 ) )
+					// (the same holds for the shear: a view setup has one shear for all its timepoints)
+					if ( !Intervals.equalDimensions( dim1, dim2 ) || !sameShear( vs1, vs2 ) )
 					{
 						final Angle a2 = vs2.getAngle();
 						final Channel c2 = vs2.getChannel();
@@ -245,12 +268,12 @@ public class Switch_Attributes implements PlugIn
 
 			if ( !isPossible )
 			{
-				IOFunctions.println( "Dimensions are not constant across attribute " + attributes.get( index1 ).getSimpleName() + ". Stopping." );
+				IOFunctions.println( "Dimensions" + ( isSheared ? " or shears" : "" ) + " are not constant across attribute " + attributes.get( index1 ).getSimpleName() + ". Stopping." );
 				return null;
 			}
 
 			// replace paths in imgloader
-			final AllenOMEZarrLoader imgloader = (AllenOMEZarrLoader)sd.getImgLoader();
+			final AllenOMEZarrLoader imgloader = (AllenOMEZarrLoader)baseImgLoader;
 			final Map<ViewId, OMEZARREntry> viewIdToPath = imgloader.getViewIdToPath();
 			final Map<ViewId, OMEZARREntry> viewIdToPathNew = new HashMap<>();
 
@@ -296,6 +319,7 @@ public class Switch_Attributes implements PlugIn
 								}
 
 								final ViewSetup vsNew = new ViewSetup( viewSetupId++, null, corrVS.getSize(), corrVS.getVoxelSize(), t, c, newAngle, i );
+								Shear.set( vsNew, Shear.of( corrVS ) ); // all view setups it is made of have the same shear (checked above)
 								setupsNew.add( vsNew );
 
 								// now we need to update the AllenOMEZarrLoader so it loads the correct image for all switched [ViewSetup x Timepoints], i.e. ViewIds
@@ -361,6 +385,7 @@ public class Switch_Attributes implements PlugIn
 								}
 
 								final ViewSetup vsNew = new ViewSetup( viewSetupId++, null, corrVS.getSize(), corrVS.getVoxelSize(), t, newChannel, a, i );
+								Shear.set( vsNew, Shear.of( corrVS ) ); // all view setups it is made of have the same shear (checked above)
 								setupsNew.add( vsNew );
 
 								// now we need to update the AllenOMEZarrLoader so it loads the correct image for all switched [ViewSetup x Timepoints], i.e. ViewIds
@@ -426,6 +451,7 @@ public class Switch_Attributes implements PlugIn
 								}
 
 								final ViewSetup vsNew = new ViewSetup( viewSetupId++, null, corrVS.getSize(), corrVS.getVoxelSize(), t, c, a, newIllum );
+								Shear.set( vsNew, Shear.of( corrVS ) ); // all view setups it is made of have the same shear (checked above)
 								setupsNew.add( vsNew );
 
 								// now we need to update the AllenOMEZarrLoader so it loads the correct image for all switched [ViewSetup x Timepoints], i.e. ViewIds
@@ -491,6 +517,7 @@ public class Switch_Attributes implements PlugIn
 								}
 
 								final ViewSetup vsNew = new ViewSetup( viewSetupId++, null, corrVS.getSize(), corrVS.getVoxelSize(), newTile, c, a, i );
+								Shear.set( vsNew, Shear.of( corrVS ) ); // all view setups it is made of have the same shear (checked above)
 								setupsNew.add( vsNew );
 
 								// now we need to update the AllenOMEZarrLoader so it loads the correct image for all switched [ViewSetup x Timepoints], i.e. ViewIds
@@ -534,7 +561,10 @@ public class Switch_Attributes implements PlugIn
 
 			final SequenceDescription sdNew = new SequenceDescription( new TimePoints( tpsNew ), setupsNew );
 			final AllenOMEZarrLoader imgLoaderNew = new AllenOMEZarrLoader( imgloader.getN5URI(), imgloader.getFormat(), sdNew, viewIdToPathNew );
-			sdNew.setImgLoader( imgLoaderNew );
+
+			// a sheared dataset stays sheared: the loader of sheared views around the new loader of the raw stacks, it
+			// reads the shears from the new view setups
+			sdNew.setImgLoader( isSheared ? new ShearViewerImgLoader( imgLoaderNew, sdNew ) : imgLoaderNew );
 
 			// we do not want to return the objects from data, since all ViewId's are changed
 			return new SpimData2(

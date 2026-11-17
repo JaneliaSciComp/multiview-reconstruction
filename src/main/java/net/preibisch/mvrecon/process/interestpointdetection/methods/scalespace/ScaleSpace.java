@@ -44,6 +44,7 @@ import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.Threads;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
+import net.preibisch.mvrecon.process.interestpointdetection.DetectionRegions;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
@@ -98,7 +99,9 @@ public class ScaleSpace
 	 * @param p - the parameters (views, loader, starting resolution, anisotropy, intensity range, limit, the scale space)
 	 */
 	/**
-	 * The detection of a view restricted to the regions that overlap other views (InterestPointParameters.regions): one
+	 * The detection of a view region by region: the regions that overlap other views (InterestPointParameters.regions),
+	 * and for a view with a valid region (a sheared view) the slabs that cover it (DetectionRegions), so that the scale
+	 * space is not built over its whole zero-padded image: one
 	 * computeDoGScaleSpace call per region (the image interval stays the whole image: the octaves and their domains are
 	 * the same as in a run on the whole view; the scale space finds the peaks on the region border itself; the cells no
 	 * larger than the region, OverlappingRegions.cellSize), the lists
@@ -112,19 +115,22 @@ public class ScaleSpace
 	 * @param img - the opened (downsampled) image
 	 * @param mipmapTransform - its transform to full resolution
 	 * @param valid - the valid region of the opened image (ValidRegion.of)
-	 * @param p - the parameters (regions set, scaleSpace.minIntensity/maxIntensity/anisotropy set for this view)
+	 * @param regions - the regions of the opened image to detect in (DetectionRegions.of)
+	 * @param p - the parameters (scaleSpace.minIntensity/maxIntensity/anisotropy set for this view)
 	 * @param service - the executor
 	 * @return the detections of the view at full resolution, ids 0..n-1
 	 */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final ValidRegion valid, final ScaleSpaceDetectionParameters p, final ExecutorService service )
+	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final ValidRegion valid, final List< Interval > regions, final ScaleSpaceDetectionParameters p, final ExecutorService service )
 	{
 		final FinalInterval image = new FinalInterval( img );
-		final List< Interval > regions = p.regions.intervals( vd, image, mipmapTransform );
+
+		// what the regions are, for the log
+		final String kind = p.regions == null ? "slab(s) that cover its valid region" : valid.isEverything() ? "region(s) overlapping other views" : "region(s) overlapping other views (in slabs that cover its valid region)";
 
 		if ( regions.isEmpty() )
 		{
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " has no region overlapping another view, no interest points" );
+			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + ( p.regions == null ? " has no valid pixel" : " has no region overlapping another view" ) + ", no interest points" );
 			return new ArrayList<>();
 		}
 
@@ -163,7 +169,7 @@ public class ScaleSpace
 				combined.add( mergedPoints.get( id ).derive( id, mergedPoints.get( id ).getL() ) );
 		}
 
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + ": " + combined.size() + " interest points in " + regions.size() + " region(s) overlapping other views (" + duplicates + " duplicate(s) where the regions overlap each other dropped, " + merged + " near-identical peak(s) merged across regions)" );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + ": " + combined.size() + " interest points in " + regions.size() + " " + kind + " (" + duplicates + " duplicate(s) where the regions overlap each other dropped, " + merged + " near-identical peak(s) merged across regions)" );
 
 		return combined;
 	}
@@ -240,13 +246,18 @@ public class ScaleSpace
 
 				List< InterestPoint > ips;
 
+				// the regions to detect in: those overlapping other views if asked for, and for a view with a valid
+				// region the slabs that cover it instead of its whole (zero-padded) image; null = the whole image at once
+				final FinalInterval image = new FinalInterval( input.getA() );
+				final List< Interval > regions = noValidPixel ? null : DetectionRegions.of( image, valid, p.regions == null ? null : p.regions.intervals( vd, image, input.getB() ), p.slabPlanes );
+
 				try
 				{
 					if ( noValidPixel )
 					{
 						ips = new ArrayList<>();
 					}
-					else if ( p.regions == null )
+					else if ( regions == null )
 					{
 						ips = DoGScaleSpace.computeDoGScaleSpace(
 							(RandomAccessible)Views.extendMirrorSingle( input.getA() ),
@@ -261,7 +272,7 @@ public class ScaleSpace
 					}
 					else
 					{
-						ips = detectInRegions( vd, input.getA(), input.getB(), valid, p, service );
+						ips = detectInRegions( vd, input.getA(), input.getB(), valid, regions, p, service );
 					}
 				}
 				finally

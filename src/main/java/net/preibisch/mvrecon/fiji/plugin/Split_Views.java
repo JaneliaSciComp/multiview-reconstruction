@@ -131,6 +131,9 @@ public class Split_Views implements PlugIn
 			final String fakeLabel,
 			final Set< Integer > driveByChannelIds )
 	{
+		if ( refuseSheared( data ) )
+			return false;
+
 		// no savers: the XML save stores the result (the store commits every changed label at once)
 		final SpimData2 newSD = SplittingTools.splitImages( data, splitting, assingIlluminationsFromTileIds, ipAdding, pointDensity, minPoints, maxPoints, error, excludeRadius, fakeLabel, null, null, driveByChannelIds );
 
@@ -147,8 +150,28 @@ public class Split_Views implements PlugIn
 		return true;
 	}
 
+	/**
+	 * Sheared (stage-scanned) views cannot be split ({@link SplittingTools#refuseSheared}): logs why and tells the
+	 * caller to stop, before a dialog is shown or anything is changed.
+	 *
+	 * @param data - the dataset to split
+	 * @return true if the dataset has sheared views and must not be split
+	 */
+	public static boolean refuseSheared( final SpimData2 data )
+	{
+		final String refusal = SplittingTools.refuseSheared( data );
+
+		if ( refusal != null )
+			IOFunctions.println( refusal );
+
+		return refusal != null;
+	}
+
 	public static boolean split( final SpimData2 data, final URI filePath )
 	{
+		if ( refuseSheared( data ) )
+			return false;
+
 		// Only datasets with more than one channel can drive the split from a single channel.
 		final List< Channel > channels = data.getSequenceDescription().getAllChannelsOrdered();
 		final boolean multipleChannels = channels.size() > 1;
