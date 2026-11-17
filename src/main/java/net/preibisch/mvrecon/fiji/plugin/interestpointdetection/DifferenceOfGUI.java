@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -86,6 +87,8 @@ import net.preibisch.mvrecon.process.interestpointdetection.NoiseFloor;
 import net.preibisch.legacy.registration.bead.laplace.LaPlaceFunctions;
 import net.preibisch.mvrecon.Threads;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
 public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 {
@@ -264,7 +267,8 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 				int count = 0;
 				for ( final ViewId view : viewIdsToProcess )
 				{
-					final double[] minmax = FusionTools.minMaxApprox1( DownsampleTools.openAtLowestLevel( imgLoader, view ) );
+					// the values of a sheared view are read below its zero-padded canvas (the same values without the padding)
+					final double[] minmax = FusionTools.minMaxApprox1( DownsampleTools.openAtLowestLevel( ValidRegion.valuesLoader( imgLoader, view ), view ) );
 					min = Math.min( min, minmax[ 0 ] );
 					max = Math.max( max, minmax[ 1 ] );
 
@@ -935,18 +939,17 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Opening and downsampling ... " );
 
-		@SuppressWarnings("rawtypes")
-		final Pair< RandomAccessibleInterval, AffineTransform3D > opened = DownsampleTools.openAndDownsample(
+		final DownsampleTools.Opened opened = DownsampleTools.openAndDownsampleDetailed(
 			spimData.getSequenceDescription().getImgLoader(),
 			viewDescription,
 			downsampling,
 			true );
 
 		@SuppressWarnings("unchecked")
-		RandomAccessibleInterval<RealType<?>> imgGeneric = opened.getA();
+		RandomAccessibleInterval<RealType<?>> imgGeneric = opened.img;
 
 		// the anisotropy of the opened image, the preview detects with it (DifferenceOfGaussianGUI.setInteractiveValues)
-		previewAnisotropy = DownsampleTools.anisotropy( viewDescription, opened.getB(), anisotropyZ );
+		previewAnisotropy = DownsampleTools.anisotropy( viewDescription, opened.mipmapTransform, anisotropyZ );
 
 		if ( imgGeneric == null )
 		{
@@ -974,7 +977,9 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 		{
 			// the preview needs a range when the user did not provide one: approximate it from this view, but the
 			// fields stay NaN so that the detection computes the range of every view itself
-			final double[] minmax = FusionTools.minMaxApprox1( img );
+			// (from the valid pixels of a sheared view, whose image is a zero-padded canvas)
+			final ValidRegion valid = ValidRegion.of( viewDescription, opened );
+			final double[] minmax = valid.isEverything() ? FusionTools.minMaxApprox1( img ) : BinaryMask.minMaxApprox( img, valid, new Random( 3535 ), 1000 );
 			min = minmax[ 0 ];
 			max = minmax[ 1 ];
 		}

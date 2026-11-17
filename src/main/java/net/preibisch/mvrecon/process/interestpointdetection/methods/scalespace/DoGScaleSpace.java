@@ -68,6 +68,8 @@ import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLi
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyDoG;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyGauss;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyWeightedGauss;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.BlockValidity.Validity;
 import util.ImgLib2Tools;
 
 /**
@@ -134,8 +136,17 @@ public class DoGScaleSpace
 		/** sigma of the Gaussian that is applied to the input of this octave to obtain each level, per dimension and level */
 		public float[][] sigmaDiff;
 
-		/** the (normalized) image of this octave extended to infinity, and the mask (null if none), both subsampled by f */
+		/** the (normalized) image of this octave extended to infinity, and the mask as an image (1 valid, 0 invalid; null if none), both subsampled by f */
 		public RandomAccessible< FloatType > input, mask;
+
+		/**
+		 * the mask of this octave (null if none): the mask of the image at the pixels of the octave (pixel p is pixel f*p
+		 * of octave 0), continued beyond the domain of the octave as its image is (mirrored); and its clean pixels: those
+		 * whose value is the one a scale space without a mask has, i.e. everything they were computed from in the finer
+		 * octaves is valid (octave 0: the valid pixels). A Gaussian level is the plain Gaussian wherever its kernel
+		 * support is clean (LazyWeightedGauss)
+		 */
+		public BinaryMask valid, clean;
 
 		/** the lazy Gaussian levels 0..steps+2 (sigma_i = sigmaMin * k^(i-1)) and the lazy DoG levels 0..steps+1 (d_i = (g_(i+1) - g_i) / (k-1)) */
 		final public ArrayList< RandomAccessibleInterval< FloatType > > gauss = new ArrayList<>();
@@ -241,10 +252,19 @@ public class DoGScaleSpace
 	/**
 	 * Detects scale-space DoG peaks in processInterval of an image that lives on imageInterval.
 	 *
+	 * With a mask (as in DoGImgLib2.computeDoG): every Gaussian of every octave is computed from the valid pixels only
+	 * (LazyWeightedGauss: per block the plain Gaussian where everything it depends on is valid, through the halos of all
+	 * finer octaves, so the result there is the one without a mask; nothing where no pixel is valid; the masked Gaussian
+	 * where the border of the mask crosses), a peak needs a valid pixel whose direct neighbours in its octave are all
+	 * valid, also after the localization has moved it, and the intensity of a point is read from valid pixels. The mask
+	 * of octave o is the mask at every 2^o-th pixel. The intensity range is given (p), it is not computed here.
+	 *
 	 * @param input - the image, extended to infinity (e.g. Views.extendMirrorSingle)
 	 * @param imageInterval - the domain of the image (defines the octaves, their domains and the intensity range)
 	 * @param processInterval - the block in which peaks are searched, inside imageInterval (identical for a whole image)
-	 * @param mask - peaks are only accepted where mask &gt; 0 (extended to infinity, e.g. Views.extendZero), can be null
+	 * @param mask - valid where it is &gt; 0 (binary), extended to infinity as the image is, null = valid everywhere (the
+	 * code path without a mask); the mask of a view is ValidRegion.detectionMask, a mask that implements BlockValidity
+	 * is asked per block instead of being read
 	 * @param p - the parameters
 	 * @param service - for multithreading
 	 * @return the peaks in pixels of octave 0 with their response, sigma (in pixels of octave 0) and the intensity of the input, ids 0..n-1
@@ -257,7 +277,7 @@ public class DoGScaleSpace
 			final ScaleSpaceParameters p,
 			final ExecutorService service )
 	{
-		return toInterestPoints( computeScaleSpacePeaks( input, imageInterval, processInterval, mask, p, service ), input );
+		return toInterestPoints( computeScaleSpacePeaks( input, imageInterval, processInterval, mask, p, service ), input, mask == null ? null : BinaryMask.of( mask ) );
 	}
 
 	/**
@@ -267,6 +287,17 @@ public class DoGScaleSpace
 	 */
 	protected static < T extends RealType< T > > ArrayList< InterestPoint > toInterestPoints( final ArrayList< ScaleSpacePeak > peaks, final RandomAccessible< T > input )
 	{
+		return toInterestPoints( peaks, input, null );
+	}
+
+	/**
+	 * @param peaks - merged peaks, sorted by |response|
+	 * @param input - the (raw, not normalized) image the peaks were detected in, their intensity is read from it
+	 * @param mask - the mask of the image (null = none), the intensity is read from valid pixels only
+	 * @return the peaks as InterestPoints with ids 0..n-1 in the order of the list, with response, sigma and intensity
+	 */
+	protected static < T extends RealType< T > > ArrayList< InterestPoint > toInterestPoints( final ArrayList< ScaleSpacePeak > peaks, final RandomAccessible< T > input, final BinaryMask mask )
+	{
 		final ArrayList< InterestPoint > result = new ArrayList<>();
 
 		for ( int i = 0; i < peaks.size(); ++i )
@@ -275,7 +306,10 @@ public class DoGScaleSpace
 			result.add( new InterestPoint( i, peak.l, (float)peak.value, (float)peak.sigma, Float.NaN ) );
 		}
 
-		InterestPointTools.readIntensities( input, result );
+		if ( mask == null )
+			InterestPointTools.readIntensities( input, result );
+		else
+			InterestPointTools.readIntensities( input, mask, result );
 
 		return result;
 	}
@@ -525,12 +559,8 @@ public class DoGScaleSpace
 
 		final int n = imageInterval.numDimensions();
 
-		final RandomAccessible< FloatType > maskFloat;
-
-		if ( mask == null )
-			maskFloat = null;
-		else
-			maskFloat = Converters.convert( mask, ( i, o ) -> o.set( i.getRealFloat() ), new FloatType() );
+		// the mask as it is asked per block (null = no mask, the code path without a mask)
+		final BinaryMask mask0 = mask == null ? null : BinaryMask.of( mask );
 
 		//
 		// intensity range: given per view (the driver computes it over the whole view if the user did not set it), never computed here
@@ -621,14 +651,16 @@ public class DoGScaleSpace
 		// Gaussian and DoG levels
 		//
 		RandomAccessible< FloatType > inputO = inputFloat;
-		RandomAccessible< FloatType > maskO = maskFloat;
+		BinaryMask validO = mask0, cleanO = mask0;
 
 		for ( int o = 0; o < octaves.size(); ++o )
 		{
 			final Octave octave = octaves.get( o );
 
 			octave.input = inputO;
-			octave.mask = maskO;
+			octave.valid = validO;
+			octave.clean = cleanO;
+			octave.mask = validO == null ? null : Converters.convert( validO.asRandomAccessible(), ( i, out ) -> out.set( i.get() > 0 ? 1f : 0f ), new FloatType() );
 
 			buildLevels( octave, p, k );
 
@@ -636,12 +668,29 @@ public class DoGScaleSpace
 			{
 				final Octave next = octaves.get( o + 1 );
 
+				BinaryMask validNext = null, cleanNext = null;
+
+				if ( mask0 != null )
+				{
+					// the mask of the next octave: the mask of the image at its pixels, beyond its domain mirrored as its image is
+					validNext = mask0.subsampled( next.f ).cached( next.domain, p.cellSize ).mirrored( next.domain );
+
+					// its clean pixels: every second pixel of the hand-over level, which is clean where its kernel support is
+					final double[] sigmaS = new double[ n ];
+
+					for ( int d = 0; d < n; ++d )
+						sigmaS[ d ] = octave.sigmaDiff[ d ][ p.steps ];
+
+					cleanNext = cleanO.eroded( LazyWeightedGauss.reach( sigmaS ) ).subsampled( 2 ).cached( next.domain, p.cellSize ).mirrored( next.domain );
+				}
+
 				// every second pixel of the Gaussian with sigma = 2*sigmaMin, which then has sigma = sigmaMin again
 				final RandomAccessibleInterval< FloatType > nextInput =
-						materialize( Views.subsample( Views.extendMirrorSingle( octave.gauss.get( p.steps ) ), 2 ), next.need, p.cellSize, service );
+						materialize( Views.subsample( Views.extendMirrorSingle( octave.gauss.get( p.steps ) ), 2 ), next.need, p.cellSize, service, validNext );
 
 				inputO = Views.extendMirrorSingle( nextInput );
-				maskO = maskFloat == null ? null : Views.subsample( maskFloat, next.f );
+				validO = validNext;
+				cleanO = cleanNext;
 			}
 		}
 
@@ -655,6 +704,13 @@ public class DoGScaleSpace
 	{
 		final int n = octave.domain.numDimensions();
 		final float kMin1Inv = LaPlaceFunctions.computeKWeight( k );
+
+		// an octave that was set up with a mask image only
+		if ( octave.valid == null && octave.mask != null )
+			octave.valid = BinaryMask.of( octave.mask );
+
+		if ( octave.clean == null )
+			octave.clean = octave.valid;
 
 		for ( int i = 0; i < p.steps + 3; ++i )
 		{
@@ -673,10 +729,10 @@ public class DoGScaleSpace
 				for ( int d = 0; d < n; ++d )
 					sigma[ d ] = octave.sigmaDiff[ d ][ i ];
 
-				if ( octave.mask == null )
+				if ( octave.valid == null )
 					gauss = LazyGauss.init( octave.input, region, new FloatType(), sigma, p.cellSize );
 				else
-					gauss = LazyWeightedGauss.init( octave.input, octave.mask, region, new FloatType(), sigma, p.cellSize ); // mask zero oobs
+					gauss = LazyWeightedGauss.init( octave.input, octave.valid, octave.clean, region, new FloatType(), sigma, p.cellSize ); // per block: plain, nothing or masked
 			}
 
 			octave.gauss.add( gauss );
@@ -705,6 +761,10 @@ public class DoGScaleSpace
 
 		// compute the DoG cells in parallel (findPeaks would compute them on demand, one cell at a time per thread)
 		forEachTile( octave.ref, p.cellSize, service, tile -> {
+			// where the mask has no valid pixel nothing is searched, so nothing is computed
+			if ( octave.valid != null && octave.valid.validity( tile ) == Validity.ALL_INVALID )
+				return;
+
 			for ( final RandomAccessibleInterval< FloatType > dog : octave.dog )
 			{
 				final RandomAccess< FloatType > ra = dog.randomAccess();
@@ -714,13 +774,17 @@ public class DoGScaleSpace
 		} );
 
 		final Interval det = Intervals.addDimension( octave.det, 0, p.steps + 1 );
-		final RandomAccessibleInterval< FloatType > mask = octave.mask == null ? null : Views.interval( Views.addDimension( octave.mask ), det );
 
 		final float minPeakValue = (float)p.threshold;
 		final float minInitialPeakValue = p.localization == 0 ? minPeakValue : minPeakValue / 3.0f;
 
 		// scans block x levels 1..steps, as findPeaks skips a 1-pixel border in every dimension
-		final ArrayList< SimplePeak > peaks = DoGImgLib2.findPeaks( Views.interval( octave.stack, det ), mask, minInitialPeakValue, service );
+		final ArrayList< SimplePeak > peaks;
+
+		if ( octave.valid == null )
+			peaks = DoGImgLib2.findPeaks( Views.interval( octave.stack, det ), (RandomAccessibleInterval< FloatType >)null, minInitialPeakValue, service );
+		else
+			peaks = DoGImgLib2.findPeaks( Views.interval( octave.stack, det ), octave.valid, minInitialPeakValue, p.cellSize, service ); // the mask of the octave holds for every level
 
 		if ( !DoGImgLib2.silent )
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Octave " + octave.o + ": found " + peaks.size() + " initial peaks (before refinement)." );
@@ -778,6 +842,10 @@ public class DoGScaleSpace
 
 				for ( int d = 0; d <= n; ++d )
 					l[ d ] = r.getDoublePosition( d ) + min[ d ];
+
+				// the fit moved the peak out of the valid region
+				if ( octave.valid != null && !validAround( octave.valid, l ) )
+					continue;
 
 				long key = -1;
 
@@ -896,12 +964,16 @@ public class DoGScaleSpace
 	{
 		final int n = octave.domain.numDimensions();
 		final RandomAccessibleInterval< FloatType > dog1 = octave.dog.get( 1 );
-		final RandomAccessibleInterval< FloatType > mask = octave.mask == null ? null : Views.interval( octave.mask, octave.det );
 
 		final float minPeakValue = (float)p.threshold;
 		final float minInitialPeakValue = p.localization == 0 ? minPeakValue : minPeakValue / 3.0f;
 
-		final ArrayList< SimplePeak > peaks = DoGImgLib2.findPeaks( Views.interval( dog1, octave.det ), mask, minInitialPeakValue, service );
+		final ArrayList< SimplePeak > peaks;
+
+		if ( octave.valid == null )
+			peaks = DoGImgLib2.findPeaks( Views.interval( dog1, octave.det ), (RandomAccessibleInterval< FloatType >)null, minInitialPeakValue, service );
+		else
+			peaks = DoGImgLib2.findPeaks( Views.interval( dog1, octave.det ), octave.valid, minInitialPeakValue, p.cellSize, service );
 
 		final ArrayList< SimplePeak > candidates = new ArrayList<>();
 
@@ -958,6 +1030,10 @@ public class DoGScaleSpace
 					l[ d ] = r.getDoublePosition( d ) + min[ d ];
 					original[ d ] = r.getOriginalPeak().getIntPosition( d ) + (int)min[ d ];
 				}
+
+				// the fit moved the peak out of the valid region
+				if ( octave.valid != null && !validAround( octave.valid, l ) )
+					continue;
 
 				result.add( new ScaleSpacePeak( scale( l, octave.f ), r.getValue(), sigma, octave.o, accepted.get( i ).isMax, true, key( original, octave.det ) ) );
 			}
@@ -1184,6 +1260,22 @@ public class DoGScaleSpace
 		}
 
 		return new double[] { b, c, sumD2 > 0 ? Math.sqrt( r / sumD2 ) : 1.0 };
+	}
+
+	/**
+	 * @param mask - the mask of an octave
+	 * @param l - a (refined) position in the pixels of the octave; further entries (the level) are ignored
+	 * @return whether the pixel of the position (rounded) and all its direct neighbours are valid: the rule of the peak
+	 * 		detection, applied again after the localization has moved a peak
+	 */
+	protected static boolean validAround( final BinaryMask mask, final double[] l )
+	{
+		final long[] position = new long[ mask.numDimensions() ];
+
+		for ( int d = 0; d < position.length; ++d )
+			position[ d ] = Math.round( l[ d ] );
+
+		return mask.isValidAround( position, 1 );
 	}
 
 	/**
@@ -1604,12 +1696,26 @@ public class DoGScaleSpace
 	 */
 	public static RandomAccessibleInterval< FloatType > materialize( final RandomAccessible< FloatType > source, final Interval interval, final int[] tileSize, final ExecutorService service )
 	{
+		return materialize( source, interval, tileSize, service, null );
+	}
+
+	/**
+	 * Copies source over interval into memory, in parallel over tiles; a tile without a valid pixel is not copied (it
+	 * stays 0, which is what a masked source holds there, and the source is not computed)
+	 *
+	 * @param valid - the mask of the source in its coordinates, null = none
+	 */
+	public static RandomAccessibleInterval< FloatType > materialize( final RandomAccessible< FloatType > source, final Interval interval, final int[] tileSize, final ExecutorService service, final BinaryMask valid )
+	{
 		final RandomAccessibleInterval< FloatType > img =
 				Views.translate(
 						Util.getSuitableImgFactory( interval, new FloatType() ).create( interval ),
 						interval.minAsLongArray() );
 
 		forEachTile( interval, tileSize, service, tile -> {
+			if ( valid != null && valid.validity( tile ) == Validity.ALL_INVALID )
+				return;
+
 			final Cursor< FloatType > in = Views.flatIterable( Views.interval( source, tile ) ).cursor();
 			final Cursor< FloatType > out = Views.flatIterable( Views.interval( img, tile ) ).cursor();
 

@@ -25,6 +25,7 @@ package net.preibisch.mvrecon.process.interestpointdetection;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.TreeSet;
 import java.util.Collection;
 import java.util.Collections;
@@ -40,6 +41,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import mpicbg.spim.data.sequence.ViewId;
+import net.imglib2.FinalInterval;
+import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RealRandomAccess;
 import net.imglib2.interpolation.randomaccess.NLinearInterpolatorFactory;
@@ -63,6 +66,8 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.BlockValidity.Validity;
 
 /**
  * The type Interest point tools.
@@ -503,6 +508,116 @@ public class InterestPointTools
 			ra.setPosition( ip.getL() );
 			ip.setIntensity( ra.get().getRealFloat() );
 		}
+	}
+
+	/**
+	 * readIntensities for an image with a mask: the intensity of a point comes from valid pixels only. Where all pixels
+	 * that the linear interpolation reads (the 2^n pixels around the position) are valid it is the value without a
+	 * mask; otherwise only the valid ones are interpolated, with their weights renormalised, and the intensity is NaN
+	 * if none of them is valid.
+	 *
+	 * @param image - the image, extended beyond its interval by the caller (a refined position can lie outside)
+	 * @param mask - which pixels of the image are valid, in the coordinates of the image
+	 * @param points - the points, with positions in the coordinates of the image
+	 */
+	public static < T extends RealType< T > > void readIntensities( final RandomAccessible< T > image, final BinaryMask mask, final Collection< ? extends InterestPoint > points )
+	{
+		final int n = image.numDimensions();
+
+		final RealRandomAccess< T > interpolated = Views.interpolate( image, new NLinearInterpolatorFactory<>() ).realRandomAccess();
+		final RandomAccess< T > ra = image.randomAccess();
+
+		final long[] min = new long[ n ], max = new long[ n ], p = new long[ n ];
+		final double[] fraction = new double[ n ];
+		final byte[] valid = new byte[ 1 << n ];
+		final int[] two = new int[ n ];
+		Arrays.fill( two, 2 );
+
+		for ( final InterestPoint ip : points )
+		{
+			final double[] l = ip.getL();
+
+			for ( int d = 0; d < n; ++d )
+			{
+				min[ d ] = (long)Math.floor( l[ d ] );
+				max[ d ] = min[ d ] + 1;
+				fraction[ d ] = l[ d ] - min[ d ];
+			}
+
+			Validity validity = mask.validity( new FinalInterval( min, max ) );
+
+			if ( validity == Validity.MIXED )
+			{
+				mask.read( min, two, null, valid );
+				validity = BinaryMask.validity( valid );
+			}
+
+			if ( validity == Validity.ALL_VALID )
+			{
+				interpolated.setPosition( l );
+				ip.setIntensity( interpolated.get().getRealFloat() );
+			}
+			else if ( validity == Validity.ALL_INVALID )
+			{
+				ip.setIntensity( Float.NaN );
+			}
+			else
+			{
+				double sum = 0, weights = 0;
+
+				for ( int corner = 0; corner < valid.length; ++corner )
+				{
+					if ( valid[ corner ] == 0 )
+						continue;
+
+					double w = 1;
+
+					for ( int d = 0; d < n; ++d )
+					{
+						final int bit = ( corner >> d ) & 1;
+
+						w *= bit == 1 ? fraction[ d ] : 1.0 - fraction[ d ];
+						p[ d ] = min[ d ] + bit;
+					}
+
+					if ( w == 0 )
+						continue;
+
+					ra.setPosition( p );
+
+					sum += w * ra.get().getRealDouble();
+					weights += w;
+				}
+
+				ip.setIntensity( weights > 0 ? (float)( sum / weights ) : Float.NaN );
+			}
+		}
+	}
+
+	/**
+	 * The points that are still inside a mask after the localization has moved them: a point stays if the pixel it is
+	 * at (its position rounded) and all direct neighbours of that pixel are valid, the rule the peak detection applies
+	 * before the localization (these are the pixels the fit at that position read).
+	 *
+	 * @param points - the points, with positions in the coordinates of the mask
+	 * @param mask - which pixels are valid
+	 * @return the points inside the mask, in their order (the ids are kept)
+	 */
+	public static < P extends InterestPoint > ArrayList< P > insideMask( final Collection< P > points, final BinaryMask mask )
+	{
+		final ArrayList< P > inside = new ArrayList<>();
+		final long[] p = new long[ mask.numDimensions() ];
+
+		for ( final P ip : points )
+		{
+			for ( int d = 0; d < p.length; ++d )
+				p[ d ] = Math.round( ip.getL()[ d ] );
+
+			if ( mask.isValidAround( p, 1 ) )
+				inside.add( ip );
+		}
+
+		return inside;
 	}
 
 }

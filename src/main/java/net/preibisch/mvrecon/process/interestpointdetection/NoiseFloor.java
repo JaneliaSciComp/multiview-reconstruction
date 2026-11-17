@@ -42,6 +42,7 @@ import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Cursor;
 import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
+import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.converter.Converters;
@@ -50,6 +51,7 @@ import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
+import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointFilter;
@@ -57,7 +59,11 @@ import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyGauss;
+import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyWeightedGauss;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.BlockValidity.Validity;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 import util.ImgLib2Tools;
 
 /**
@@ -418,9 +424,222 @@ public class NoiseFloor
 	}
 
 	/**
+	 * The noise floor of an image with a mask (the valid region of a view, e.g. the footprint of a sheared view in its
+	 * zero-padded canvas, where most random blocks of the image would be padding): as the estimate without a mask, but
+	 * the random blocks are drawn among the blocks that hold data, and only those voxels enter whose DoG is the DoG of
+	 * data alone, i.e. everything the two Gaussians read around them is valid. These values are the ones the same data
+	 * gives without anything invalid around it, so the floor is the one of the data (of the same data in an image
+	 * without padding, up to the choice of the random blocks). The image is only read at valid pixels.
+	 *
+	 * @param image - the image as the detection sees it (opened at the detection resolution, not normalized)
+	 * @param valid - the mask of the image, continued beyond the image as the image is (mirrored), e.g. the ValidRegion of
+	 * 		the opened view; null = no mask (the estimate above)
+	 * @param min - the lower end of the intensity range the detection normalizes with
+	 * @param max - the upper end
+	 * @param sigma - the sigma of the DoG
+	 * @param k - the ratio of the two Gaussians
+	 * @param anisotropy - the voxel size per dimension relative to the reference axis, null = isotropic in pixels
+	 * @param numBlocks - the random blocks (fewer if the image has fewer with data)
+	 * @param blockSize - the block size per dimension
+	 * @param seed - of the random blocks
+	 * @param service - the executor the blocks are read with (one task per block)
+	 * @return the floor, the median and how much was sampled; the floor is NaN if no block holds such a voxel
+	 */
+	public static < T extends RealType< T > > Estimate estimate(
+			final RandomAccessibleInterval< T > image,
+			final BinaryMask valid,
+			final double min,
+			final double max,
+			final double sigma,
+			final double k,
+			final double[] anisotropy,
+			final int numBlocks,
+			final int[] blockSize,
+			final long seed,
+			final ExecutorService service )
+	{
+		if ( valid == null )
+			return estimate( image, min, max, sigma, k, anisotropy, numBlocks, blockSize, seed, service );
+
+		final int n = image.numDimensions();
+
+		if ( !( max > min ) )
+			throw new IllegalArgumentException( "The intensity range [" + min + ", " + max + "] is empty, cannot normalize the image." );
+
+		// the image as the detection sees it: extended, normalized to [0, 1]
+		final RandomAccessible< FloatType > normalized = ImgLib2Tools.normalizeVirtual( Views.extendMirrorSingle( image ), min, max );
+
+		final Pair< double[][], Float > sigmas = DoGImgLib2.computeSigmas( (float)sigma, (float)k, anisotropy, n );
+		final double[] sigma1 = sigmas.getA()[ 0 ], sigma2 = sigmas.getA()[ 1 ];
+		final float kMin1Inv = sigmas.getB();
+
+		// the cells of the lazy Gaussians are the blocks that are read
+		final int[] cell = new int[ n ];
+		final long[] cellsPerDim = new long[ n ];
+		long numCells = 1;
+
+		for ( int d = 0; d < n; ++d )
+		{
+			cell[ d ] = (int)Math.max( 1, Math.min( blockSize[ Math.min( d, blockSize.length - 1 ) ], image.dimension( d ) ) );
+			cellsPerDim[ d ] = ( image.dimension( d ) + cell[ d ] - 1 ) / cell[ d ];
+			numCells *= cellsPerDim[ d ];
+		}
+
+		// the masked Gaussians: they read valid pixels only, and where everything they read is valid they are the plain ones
+		final RandomAccessibleInterval< FloatType > gauss1 = LazyWeightedGauss.init( normalized, valid, null, image, new FloatType(), sigma1, cell );
+		final RandomAccessibleInterval< FloatType > gauss2 = LazyWeightedGauss.init( normalized, valid, null, image, new FloatType(), sigma2, cell );
+		final RandomAccessibleInterval< FloatType > dog = Converters.convert( gauss2, gauss1, ( a, b, o ) -> o.setReal( ( a.getRealDouble() - b.getRealDouble() ) * kMin1Inv ), new FloatType() );
+
+		// the voxels whose DoG reads valid pixels only
+		final int[] reach = LazyWeightedGauss.reach( sigma2 );
+		final int[] reach1 = LazyWeightedGauss.reach( sigma1 );
+
+		for ( int d = 0; d < n; ++d )
+			reach[ d ] = Math.max( reach[ d ], reach1[ d ] );
+
+		final BinaryMask data = valid.eroded( reach );
+
+		// random cells that hold such voxels (all of them if there are not more than asked for), the same for the same seed
+		final ArrayList< Interval > blocks = new ArrayList<>();
+		final ArrayList< byte[] > voxels = new ArrayList<>();
+		final Random rnd = new Random( seed );
+		final HashSet< Long > drawn = new HashSet<>();
+		final long maxDraws = Math.min( numCells, 1000L * numBlocks );
+
+		long numVoxels = 0;
+
+		while ( blocks.size() < numBlocks && drawn.size() < maxDraws )
+		{
+			final long c = numCells <= numBlocks ? drawn.size() : (long)( rnd.nextDouble() * numCells );
+
+			if ( !drawn.add( c ) )
+				continue;
+
+			final long[] bmin = new long[ n ], bmax = new long[ n ];
+			long rest = c;
+
+			for ( int d = 0; d < n; ++d )
+			{
+				final long index = rest % cellsPerDim[ d ];
+				rest /= cellsPerDim[ d ];
+				bmin[ d ] = image.min( d ) + index * cell[ d ];
+				bmax[ d ] = Math.min( image.max( d ), bmin[ d ] + cell[ d ] - 1 );
+			}
+
+			final Interval block = new FinalInterval( bmin, bmax );
+
+			// null = every voxel of the block
+			byte[] of = null;
+			Validity validity = data.validity( block );
+
+			if ( validity == Validity.MIXED )
+			{
+				of = data.read( block );
+				validity = BinaryMask.validity( of );
+			}
+
+			if ( validity == Validity.ALL_INVALID )
+				continue;
+
+			if ( validity == Validity.ALL_VALID )
+			{
+				of = null;
+				numVoxels += numElements( block );
+			}
+			else
+			{
+				for ( final byte b : of )
+					numVoxels += b;
+			}
+
+			blocks.add( block );
+			voxels.add( of );
+		}
+
+		// every stride-th voxel, so that at most maxSamples enter the median
+		final long stride = Math.max( 1, ( numVoxels + maxSamples - 1 ) / maxSamples );
+		final ArrayList< Future< float[][] > > futures = new ArrayList<>();
+
+		for ( int b = 0; b < blocks.size(); ++b )
+		{
+			final Interval block = blocks.get( b );
+			final byte[] of = voxels.get( b );
+
+			futures.add( service.submit( () ->
+			{
+				// the DoG and the raw value of every stride-th voxel that holds data
+				final float[] values = new float[ (int)( numElements( block ) / stride + 1 ) ], raws = new float[ values.length ];
+				final RandomAccess< FloatType > dogAccess = dog.randomAccess();
+				final RandomAccess< T > raw = image.randomAccess();
+				final long[] position = block.minAsLongArray();
+				final int total = (int)numElements( block );
+				int i = 0;
+				long j = 0;
+
+				for ( int index = 0; index < total; ++index )
+				{
+					if ( ( of == null || of[ index ] != 0 ) && j++ % stride == 0 )
+					{
+						dogAccess.setPosition( position );
+						raw.setPosition( position );
+
+						values[ i ] = dogAccess.get().get();
+						raws[ i++ ] = raw.get().getRealFloat();
+					}
+
+					for ( int d = 0; d < n; ++d )
+					{
+						if ( ++position[ d ] <= block.max( d ) )
+							break;
+
+						position[ d ] = block.min( d );
+					}
+				}
+
+				return new float[][] { Arrays.copyOf( values, i ), Arrays.copyOf( raws, i ) };
+			} ) );
+		}
+
+		int total = 0;
+		float rawMin = Float.POSITIVE_INFINITY;
+		final ArrayList< float[][] > parts = new ArrayList<>();
+
+		try
+		{
+			for ( final Future< float[][] > f : futures )
+			{
+				final float[][] part = f.get();
+				parts.add( part );
+				total += part[ 0 ].length;
+
+				for ( final float r : part[ 1 ] )
+					rawMin = Math.min( rawMin, r );
+			}
+		}
+		catch ( final InterruptedException | ExecutionException e )
+		{
+			throw new RuntimeException( "Could not read the DoG of the random blocks: " + e, e );
+		}
+
+		// the DoG where the raw value is above the sampled minimum, as without a mask
+		final float[] all = new float[ total ];
+		int kept = 0;
+
+		for ( final float[][] part : parts )
+			for ( int i = 0; i < part[ 0 ].length; ++i )
+				if ( part[ 1 ][ i ] > rawMin )
+					all[ kept++ ] = part[ 0 ][ i ];
+
+		final double[] stats = robustStd( Arrays.copyOf( all, kept ) );
+
+		return new Estimate( stats[ 0 ], stats[ 1 ], kept, total - kept, blocks.size() );
+	}
+
+	/**
 	 * The noise floors of views, each opened as the detection opens it (DownsampleTools.openAndDownsample at the downsampling,
 	 * not virtual) and normalized as the detection normalizes it (the given range, or the range of the view itself), pooled as
-	 * the median of the per-view floors
+	 * the median of the per-view floors. A view with a valid region (ValidRegion.of: a sheared view) is estimated inside it,
+	 * and its own range is the one of its valid pixels.
 	 *
 	 * @param anisotropy - the anisotropy of an opened view from its description and mipmap transform (DownsampleTools.anisotropy with the method's convention), may return null for isotropic
 	 * @param minIntensity - the user's intensity range, NaN = the range of every view itself (FusionTools.minMax)
@@ -470,11 +689,16 @@ public class NoiseFloor
 			if ( !vd.isPresent() )
 				continue;
 
+			final DownsampleTools.Opened opened = DownsampleTools.openAndDownsampleDetailed( imgloader, vd, downsampling, false );
+
 			@SuppressWarnings( "rawtypes" )
-			final Pair< RandomAccessibleInterval, AffineTransform3D > input = DownsampleTools.openAndDownsample( imgloader, vd, downsampling, false );
+			final Pair< RandomAccessibleInterval, AffineTransform3D > input = new ValuePair<>( opened.img, opened.mipmapTransform );
 
 			@SuppressWarnings( "rawtypes" )
 			final RandomAccessibleInterval image = input.getA();
+
+			// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared
+			final ValidRegion valid = ValidRegion.of( vd, opened );
 
 			final ViewId viewId = new ViewId( vd.getTimePointId(), vd.getViewSetupId() );
 			final double min, max;
@@ -485,8 +709,9 @@ public class NoiseFloor
 
 				if ( range == null )
 				{
+					// of the valid pixels of the view, as the detection computes it
 					@SuppressWarnings( "unchecked" )
-					final float[] minmax = FusionTools.minMax( image, service );
+					final float[] minmax = valid.isEverything() ? FusionTools.minMax( image, service ) : BinaryMask.minMax( image, valid, DoGImgLib2.blockSize, service );
 					range = new double[] { minmax[ 0 ], minmax[ 1 ] };
 
 					if ( rangeCache != null )
@@ -502,8 +727,11 @@ public class NoiseFloor
 				max = maxIntensity;
 			}
 
+			// a view whose mask has no valid pixel has no range and no floor
 			@SuppressWarnings( "unchecked" )
-			final Estimate estimate = estimate( image, min, max, sigma, k, anisotropy.apply( vd, input.getB() ), numBlocks, blockSize, seed, service );
+			final Estimate estimate = !valid.isEverything() && min > max ?
+					new Estimate( Double.NaN, Double.NaN, 0, 0, 0 ) :
+					estimate( image, valid.isEverything() ? null : valid, min, max, sigma, k, anisotropy.apply( vd, input.getB() ), numBlocks, blockSize, seed, service );
 
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): noise floor of " + Group.pvid( vd ) + " at downsampling " + Util.printCoordinates( downsampling ) + ", range [" + min + ", " + max + "]: " + estimate );
 

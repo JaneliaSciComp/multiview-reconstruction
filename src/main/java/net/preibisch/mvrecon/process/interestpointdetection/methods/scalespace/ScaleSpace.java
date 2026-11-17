@@ -38,6 +38,7 @@ import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
+import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.Threads;
@@ -46,6 +47,8 @@ import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
 /**
  * Scale-space DoG detection on views (the counterpart of DoG for the single-scale DoG): opens each
@@ -87,7 +90,9 @@ public class ScaleSpace
 	 * the one of the opened view, the anisotropy of the opened image is derived from the calibration and p.anisotropyZ,
 	 * DoGScaleSpace.computeDoGScaleSpace runs on the entire view, the detections are mapped
 	 * (positions and sigma) to full resolution with the mipmap transform. A failing view is logged and skipped.
-	 * p.scaleSpace is mutated per view (intensity range, anisotropy).
+	 * p.scaleSpace is mutated per view (intensity range, anisotropy). A view with a valid region (ValidRegion.of: a
+	 * sheared view, whose image is a zero-padded canvas) is detected with its mask and its intensity range is the one
+	 * of its valid pixels, see DoGScaleSpace.computeDoGScaleSpace; for every other view nothing changes.
 	 *
 	 * @param interestPoints - the map the detections are added to, one list per view
 	 * @param p - the parameters (views, loader, starting resolution, anisotropy, intensity range, limit, the scale space)
@@ -100,17 +105,19 @@ public class ScaleSpace
 	 * mapped to full resolution and combined (OverlappingRegions.combine: the regions of different partners overlap each
 	 * other), then the merge of near-identical peaks across the regions that a run on the whole image does within its
 	 * image (DoGScaleSpace.mergeDuplicates). The intensity range is the view's (p.scaleSpace, set by the caller). A view
-	 * without a region gets an empty list.
+	 * without a region gets an empty list. With a valid region (a sheared view) every region is detected with the mask
+	 * of the view.
 	 *
 	 * @param vd - the view
 	 * @param img - the opened (downsampled) image
 	 * @param mipmapTransform - its transform to full resolution
+	 * @param valid - the valid region of the opened image (ValidRegion.of)
 	 * @param p - the parameters (regions set, scaleSpace.minIntensity/maxIntensity/anisotropy set for this view)
 	 * @param service - the executor
 	 * @return the detections of the view at full resolution, ids 0..n-1
 	 */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final ScaleSpaceDetectionParameters p, final ExecutorService service )
+	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final ValidRegion valid, final ScaleSpaceDetectionParameters p, final ExecutorService service )
 	{
 		final FinalInterval image = new FinalInterval( img );
 		final List< Interval > regions = p.regions.intervals( vd, image, mipmapTransform );
@@ -122,6 +129,7 @@ public class ScaleSpace
 		}
 
 		final RandomAccessible extended = Views.extendMirrorSingle( img );
+		final RandomAccessible mask = ValidRegion.detectionMask( valid ); // null for a view without a mask
 		final List< List< InterestPoint > > perRegion = new ArrayList<>();
 
 		for ( final Interval region : regions )
@@ -130,7 +138,7 @@ public class ScaleSpace
 			final ScaleSpaceParameters pRegion = new ScaleSpaceParameters( p.scaleSpace );
 			pRegion.cellSize = OverlappingRegions.cellSize( region, p.scaleSpace.cellSize );
 
-			final List< InterestPoint > points = DoGScaleSpace.computeDoGScaleSpace( extended, image, region, null, pRegion, service );
+			final List< InterestPoint > points = DoGScaleSpace.computeDoGScaleSpace( extended, image, region, mask, pRegion, service );
 
 			// maps positions and sigmas to full resolution
 			if ( !points.isEmpty() )
@@ -180,22 +188,43 @@ public class ScaleSpace
 
 				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Scale space of " + Group.pvid( vd ) + " starting at downsampling " + Util.printCoordinates( p.downsampling ) );
 
-				final Pair< RandomAccessibleInterval, AffineTransform3D > input =
-						DownsampleTools.openAndDownsample(
+				final DownsampleTools.Opened opened =
+						DownsampleTools.openAndDownsampleDetailed(
 								p.imgloader,
 								vd,
 								p.downsampling,
 								false );
 
+				final Pair< RandomAccessibleInterval, AffineTransform3D > input = new ValuePair<>( opened.img, opened.mipmapTransform );
+
+				// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared
+				final ValidRegion valid = ValidRegion.of( vd, opened );
+				final RandomAccessible mask = ValidRegion.detectionMask( valid );
+
+				if ( mask != null )
+					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " is detected inside its valid region only (a sheared view: the footprint of the raw stack in the image)" );
+
+				// a view whose mask has no valid pixel gets no points
+				boolean noValidPixel = false;
+
 				// the intensity range is the user's (InterestPointParameters, as for the DoG), otherwise the one of this view
 				if ( Double.isNaN( p.minIntensity ) || Double.isNaN( p.maxIntensity ) )
 				{
-					final float[] minmax = FusionTools.minMax( input.getA(), service );
+					// of the valid pixels of the view
+					final float[] minmax = mask == null ? FusionTools.minMax( input.getA(), service ) : BinaryMask.minMax( input.getA(), valid, p.scaleSpace.cellSize, service );
 
 					p.scaleSpace.minIntensity = minmax[ 0 ];
 					p.scaleSpace.maxIntensity = minmax[ 1 ];
 
-					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): intensity range of the view = [" + minmax[ 0 ] + ", " + minmax[ 1 ] + "] (computed, not set by the user)" );
+					if ( mask != null && minmax[ 0 ] > minmax[ 1 ] )
+					{
+						noValidPixel = true;
+						IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " has no valid pixel, no interest points" );
+					}
+					else
+					{
+						IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): intensity range of the view = [" + minmax[ 0 ] + ", " + minmax[ 1 ] + "] (computed, not set by the user)" );
+					}
 				}
 				else
 				{
@@ -213,13 +242,17 @@ public class ScaleSpace
 
 				try
 				{
-					if ( p.regions == null )
+					if ( noValidPixel )
+					{
+						ips = new ArrayList<>();
+					}
+					else if ( p.regions == null )
 					{
 						ips = DoGScaleSpace.computeDoGScaleSpace(
 							(RandomAccessible)Views.extendMirrorSingle( input.getA() ),
 							new FinalInterval( input.getA() ),
 							new FinalInterval( input.getA() ),
-							null, // mask
+							mask, // null for a view without a mask
 							p.scaleSpace,
 							service );
 
@@ -228,7 +261,7 @@ public class ScaleSpace
 					}
 					else
 					{
-						ips = detectInRegions( vd, input.getA(), input.getB(), p, service );
+						ips = detectInRegions( vd, input.getA(), input.getB(), valid, p, service );
 					}
 				}
 				finally

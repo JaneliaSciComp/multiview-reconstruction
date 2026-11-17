@@ -74,10 +74,12 @@ import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.VoxelDimensions;
 import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
+import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.converter.Converters;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.RealType;
+import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Intervals;
 import net.imglib2.util.Pair;
@@ -99,6 +101,8 @@ import net.preibisch.mvrecon.process.interestpointdetection.methods.scalespace.D
 import net.preibisch.mvrecon.process.interestpointdetection.methods.scalespace.ScaleSpace;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.scalespace.ScaleSpaceParameters;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
 /**
  * The interactive preview of the scale-space DoG: one view is opened at a starting resolution exactly
@@ -371,6 +375,9 @@ public class InteractiveScaleSpace
 
 	final RandomAccessibleInterval< FloatType > img;
 	final AffineTransform3D mipmapTransform;
+
+	/** the mask of the valid region of the opened view (a sheared view), null = no mask */
+	final RandomAccessible< UnsignedByteType > mask;
 	final ImagePlus imp;
 
 	final JFrame frame;
@@ -432,11 +439,14 @@ public class InteractiveScaleSpace
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Scale-space preview: opening " + name );
 
 		// exactly as the detection (ScaleSpace.addInterestPoints) opens the view
-		@SuppressWarnings( "rawtypes" )
-		final Pair< RandomAccessibleInterval, AffineTransform3D > input = DownsampleTools.openAndDownsample( session.data.getSequenceDescription().getImgLoader(), session.vd, downsampling, false );
+		final DownsampleTools.Opened input = DownsampleTools.openAndDownsampleDetailed( session.data.getSequenceDescription().getImgLoader(), session.vd, downsampling, false );
 
-		this.img = toFloat( input.getA() );
-		this.mipmapTransform = input.getB();
+		this.img = toFloat( input.img );
+		this.mipmapTransform = input.mipmapTransform;
+
+		// the valid region of the opened view (a sheared view), null = everything: as the detection uses it
+		final ValidRegion valid = ValidRegion.of( session.vd, input );
+		this.mask = ValidRegion.detectionMask( valid );
 
 		this.p = new ScaleSpaceParameters( session.base );
 
@@ -444,7 +454,7 @@ public class InteractiveScaleSpace
 		if ( Double.isNaN( p.minIntensity ) || Double.isNaN( p.maxIntensity ) )
 		{
 			final ExecutorService service = Threads.createFixedExecutorService( Threads.numThreads() );
-			final float[] minmax = FusionTools.minMax( img, service );
+			final float[] minmax = mask == null ? FusionTools.minMax( img, service ) : BinaryMask.minMax( img, valid, p.cellSize, service );
 			service.shutdown();
 
 			this.p.minIntensity = minmax[ 0 ];
@@ -677,7 +687,7 @@ public class InteractiveScaleSpace
 
 				IJ.showStatus( "Scale-space preview: computing ..." );
 
-				final Candidates c = DoGScaleSpace.computeScaleSpaceCandidates( Views.extendMirrorSingle( img ), new FinalInterval( img ), processInterval, null, pRun, maxCandidates, service, IJ::showProgress );
+				final Candidates c = DoGScaleSpace.computeScaleSpaceCandidates( Views.extendMirrorSingle( img ), new FinalInterval( img ), processInterval, mask, pRun, maxCandidates, service, IJ::showProgress );
 
 				service.shutdown();
 

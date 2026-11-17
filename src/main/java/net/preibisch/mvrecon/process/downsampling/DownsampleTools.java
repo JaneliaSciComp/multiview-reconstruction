@@ -28,6 +28,7 @@ import java.util.List;
 import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import mpicbg.spim.data.generic.sequence.BasicViewDescription;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.MultiResolutionImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
@@ -41,6 +42,8 @@ import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerSetupImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
 import net.preibisch.mvrecon.process.downsampling.lazy.LazyDownsample2x;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
@@ -48,6 +51,65 @@ import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLi
 public class DownsampleTools
 {
 	protected static final int[] ds = { 1, 2, 4, 8, 16, 32, 64, 128 };
+
+	/**
+	 * The skew limit of the detection in degrees: {@link #openAndDownsample(BasicImgLoader, ViewId, long[], boolean)}
+	 * does not read a pyramid level of a sheared view whose canvas grid is tilted against the camera frame by more than
+	 * this ({@code ShearGeometry.Level.skew}), see {@link #levelWithinSkewLimit}. Fusion and display use every level.
+	 */
+	public static double defaultMaxDetectionSkew = 20.0;
+
+	/**
+	 * A view as {@link #openAndDownsampleDetailed} opened it: the image and its transform to full resolution as
+	 * {@link #openAndDownsample(BasicImgLoader, ViewId, long[], boolean)} returns them, and how the image came about
+	 * (the pyramid level that was read and how often every dimension was halved on the fly after that), which is what
+	 * the valid region of the opened image needs ({@code ValidRegion.of}).
+	 */
+	public static class Opened
+	{
+		/** the opened image (null if only the transform was asked for) */
+		@SuppressWarnings( "rawtypes" )
+		public final RandomAccessibleInterval img;
+
+		/** the transform of the opened image to the full-resolution pixels of the view */
+		public final AffineTransform3D mipmapTransform;
+
+		/** the pyramid level that was read (0 for an image loader without a pyramid) */
+		public final int level;
+
+		/** the downsampling factors of that level */
+		public final double[] levelFactors;
+
+		/** the size of the image of that level as it was read (null if only the transform was asked for) */
+		public final long[] levelSize;
+
+		/**
+		 * how often each dimension was halved on the fly after the level was read. Every halving is a centred 3-tap
+		 * kernel ({@link LazyDownsample2x}): pixel p of the result is the average of the pixels 2p - 1, 2p and 2p + 1
+		 * (weights 1/4, 1/2, 1/4; the pixel before the first one is the first one), and the result has half as many
+		 * pixels (rounded down). x is halved first, then y, then z.
+		 */
+		public final int[] halvings;
+
+		/**
+		 * @param img - the opened image
+		 * @param mipmapTransform - its transform to the full-resolution pixels of the view
+		 * @param level - the pyramid level that was read
+		 * @param levelFactors - the downsampling factors of that level
+		 * @param levelSize - the size of the image of that level
+		 * @param halvings - how often each dimension was halved on the fly
+		 */
+		@SuppressWarnings( "rawtypes" )
+		public Opened( final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final int level, final double[] levelFactors, final long[] levelSize, final int[] halvings )
+		{
+			this.img = img;
+			this.mipmapTransform = mipmapTransform;
+			this.level = level;
+			this.levelFactors = levelFactors;
+			this.levelSize = levelSize;
+			this.halvings = halvings;
+		}
+	}
 
 	/**
 	 * Opens the image at an appropriate resolution for the provided transformation and concatenates an extra transform 
@@ -533,7 +595,7 @@ public class DownsampleTools
 	{
 		final AffineTransform3D mmt = new AffineTransform3D();
 
-		openAndDownsample( imgLoader, vd, mmt, downsampleFactors, true, false );
+		open( imgLoader, vd, mmt, downsampleFactors, true, false );
 
 		return mmt;
 	}
@@ -557,9 +619,105 @@ public class DownsampleTools
 	{
 		final AffineTransform3D mipMapTransform = new AffineTransform3D();
 
-		final RandomAccessibleInterval img = openAndDownsample(imgLoader, vd, mipMapTransform, downsampleFactors, false, virtualDownsampling );
+		final RandomAccessibleInterval img = open( imgLoader, vd, mipMapTransform, downsampleFactors, false, virtualDownsampling ).img;
 
 		return new ValuePair<RandomAccessibleInterval, AffineTransform3D>( img, mipMapTransform );
+	}
+
+	/**
+	 * {@link #openAndDownsample(BasicImgLoader, ViewId, long[], boolean)} that also tells how the image came about: the
+	 * same image and the same transform, see {@link Opened}.
+	 *
+	 * @param imgLoader the imgloader
+	 * @param vd the view id
+	 * @param downsampleFactors - specify which downsampling in each dimension (e.g. 1,2,4,8 )
+	 * @param virtualDownsampling - use virtual downsampling if the requested downsamplefactors are not precomputed
+	 * @return the opened image, the mipmap transform, the pyramid level that was read and the halvings on the fly
+	 */
+	public static Opened openAndDownsampleDetailed(
+			final BasicImgLoader imgLoader,
+			final ViewId vd,
+			final long[] downsampleFactors,
+			final boolean virtualDownsampling )
+	{
+		return open( imgLoader, vd, new AffineTransform3D(), downsampleFactors, false, virtualDownsampling );
+	}
+
+	/**
+	 * The pyramid level the detection reads instead of a level of a sheared view that is skewed by more than the limit:
+	 * the coarsest level whose factors are at most those of the requested level in every dimension and whose skew is
+	 * within the limit (the remaining factor is then averaged on the fly, which keeps the skew of the level that is
+	 * read; more data is read, 4x per skipped xy level). If no level is within the limit the requested level is used,
+	 * with a warning. A view that is not sheared (or not served by a {@link ShearViewerImgLoader}) keeps the requested
+	 * level.
+	 *
+	 * @param imgLoader - the image loader
+	 * @param vd - the view
+	 * @param requestedLevel - the level that would be read
+	 * @param maxSkew - the skew limit in degrees ({@link #defaultMaxDetectionSkew})
+	 * @param log - whether to log the level and its skew when another level is chosen or none is within the limit
+	 * @return the level to read
+	 */
+	public static int levelWithinSkewLimit( final BasicImgLoader imgLoader, final ViewId vd, final int requestedLevel, final double maxSkew, final boolean log )
+	{
+		if ( !( imgLoader instanceof ShearViewerImgLoader ) )
+			return requestedLevel;
+
+		final ShearViewerImgLoader loader = ( ShearViewerImgLoader ) imgLoader;
+		final ShearViewerSetupImgLoader< ?, ? > setupLoader = loader.getSetupImgLoader( vd.getViewSetupId() );
+
+		if ( !setupLoader.isSheared() )
+			return requestedLevel;
+
+		final BasicViewSetup setup = loader.getSequenceDescription().getViewSetups().get( vd.getViewSetupId() );
+		final VoxelDimensions voxelSize = setup != null && setup.hasVoxelSize() ? setup.getVoxelSize() : setupLoader.getVoxelSize( vd.getTimePointId() );
+
+		// without a voxel size the skew is not known
+		if ( voxelSize == null )
+			return requestedLevel;
+
+		final double[][] factors = setupLoader.getMipmapResolutions();
+		final double skew = setupLoader.getLevelGeometry( requestedLevel ).skew( voxelSize );
+
+		if ( !( skew > maxSkew ) )
+			return requestedLevel;
+
+		int best = -1;
+		double bestScaling = 0;
+
+		for ( int level = 0; level < factors.length; ++level )
+		{
+			final int fx = (int)Math.round( factors[ level ][ 0 ] );
+			final int fy = (int)Math.round( factors[ level ][ 1 ] );
+			final int fz = (int)Math.round( factors[ level ][ 2 ] );
+
+			// the remaining factor has to be a power of two per dimension
+			if ( level == requestedLevel || fx > factors[ requestedLevel ][ 0 ] || fy > factors[ requestedLevel ][ 1 ] || fz > factors[ requestedLevel ][ 2 ] || !contains( fx, ds ) || !contains( fy, ds ) || !contains( fz, ds ) )
+				continue;
+
+			if ( setupLoader.getLevelGeometry( level ).skew( voxelSize ) > maxSkew )
+				continue;
+
+			final double scaling = (double)fx * fy * fz;
+
+			if ( scaling > bestScaling )
+			{
+				bestScaling = scaling;
+				best = level;
+			}
+		}
+
+		if ( log )
+		{
+			final String view = "view (tp=" + vd.getTimePointId() + ", setup=" + vd.getViewSetupId() + ")";
+
+			if ( best < 0 )
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): WARNING: the pyramid level " + Util.printCoordinates( factors[ requestedLevel ] ) + " of the sheared " + view + " is skewed by " + skew + " degrees, more than the limit of the detection (" + maxSkew + " degrees), and no finer level is within the limit: detecting on it anyway, the responses of objects that are long in z are reduced." );
+			else
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): the pyramid level " + Util.printCoordinates( factors[ requestedLevel ] ) + " of the sheared " + view + " is skewed by " + skew + " degrees, more than the limit of the detection (" + maxSkew + " degrees): reading the level " + Util.printCoordinates( factors[ best ] ) + " (skewed by " + setupLoader.getLevelGeometry( best ).skew( voxelSize ) + " degrees) and averaging the remaining factor on the fly." );
+		}
+
+		return best < 0 ? requestedLevel : best;
 	}
 
 	/**
@@ -575,7 +733,7 @@ public class DownsampleTools
 	 * @return opened image
 	 */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	private static RandomAccessibleInterval openAndDownsample(
+	private static Opened open(
 			final BasicImgLoader imgLoader,
 			final ViewId vd,
 			final AffineTransform3D mipMapTransform,
@@ -588,6 +746,10 @@ public class DownsampleTools
 		long dsz = (downsampleFactors.length > 2) ? downsampleFactors[ 2 ] : 1;
 
 		RandomAccessibleInterval input = null;
+
+		// the level that is read and its factors
+		int openedLevel = 0;
+		double[] levelFactors = new double[] { 1.0, 1.0, 1.0 };
 
 		if ( ( dsx > 1 || dsy > 1 || dsz > 1 ) && MultiResolutionImgLoader.class.isInstance( imgLoader ) )
 		{
@@ -609,6 +771,12 @@ public class DownsampleTools
 					bestLevel = level;
 			}
 
+			// a level of a sheared view that is too skewed is not read for the detection (fusion and display use every level)
+			bestLevel = levelWithinSkewLimit( imgLoader, vd, bestLevel, defaultMaxDetectionSkew, !transformOnly );
+
+			openedLevel = bestLevel;
+			levelFactors = mipmapResolutions[ bestLevel ].clone();
+
 			final int fx = (int)Math.round( mipmapResolutions[ bestLevel ][ 0 ] );
 			final int fy = (int)Math.round( mipmapResolutions[ bestLevel ][ 1 ] );
 			final int fz = (int)Math.round( mipmapResolutions[ bestLevel ][ 2 ] );
@@ -629,12 +797,18 @@ public class DownsampleTools
 		{
 			if ( !transformOnly )
 			{
+				// full resolution: there is no finer level, a sheared view that is too skewed is only reported
+				levelWithinSkewLimit( imgLoader, vd, 0, defaultMaxDetectionSkew, true );
+
 				input = imgLoader.getSetupImgLoader( vd.getViewSetupId() ).getImage( vd.getTimePointId() );
 			}
 
 			if ( mipMapTransform != null )
 				mipMapTransform.identity();
 		}
+
+		final long[] levelSize = input == null ? null : input.dimensionsAsLongArray();
+		final int[] halvings = new int[] { halvings( dsx ), halvings( dsy ), halvings( dsz ) };
 
 		if ( mipMapTransform != null )
 		{
@@ -679,7 +853,18 @@ public class DownsampleTools
 			}
 		}
 
-		return input;
+		return new Opened( input, mipMapTransform, openedLevel, levelFactors, levelSize, halvings );
+	}
+
+	/** @return how often the on-the-fly downsampling halves a dimension for the factor that remains after the level was read */
+	private static int halvings( long factor )
+	{
+		int halvings = 0;
+
+		for ( ; factor > 1; factor /= 2 )
+			++halvings;
+
+		return halvings;
 	}
 
 	private static final boolean contains( final int i, final int[] values )

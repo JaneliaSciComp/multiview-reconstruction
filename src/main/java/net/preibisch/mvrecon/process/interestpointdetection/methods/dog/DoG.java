@@ -42,6 +42,7 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Intervals;
 import net.imglib2.util.Util;
+import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.Threads;
@@ -50,6 +51,8 @@ import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
 public class DoG
 {
@@ -133,18 +136,20 @@ public class DoG
 	 * whole view when none is set (computeDoG would otherwise normalize every region on its own); the lists are mapped
 	 * to full resolution and combined (OverlappingRegions.combine: the
 	 * regions of different partners overlap each other, the same pixels give the same detection). A view without a
-	 * region gets an empty list.
+	 * region gets an empty list. With a valid region (a sheared view) the intensity range is the one of the valid
+	 * pixels and every region is detected with the mask of the view.
 	 *
 	 * @param vd - the view
 	 * @param img - the opened (downsampled) image
 	 * @param mipmapTransform - its transform to full resolution
 	 * @param anisotropy - the anisotropy of the opened image (DownsampleTools.anisotropyDoG), null = isotropic in pixels
+	 * @param valid - the valid region of the opened image (ValidRegion.of)
 	 * @param dog - the parameters (regions set)
 	 * @param service - the executor
 	 * @return the detections of the view at full resolution, ids 0..n-1
 	 */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final double[] anisotropy, final DoGParameters dog, final ExecutorService service )
+	static List< InterestPoint > detectInRegions( final ViewDescription vd, final RandomAccessibleInterval img, final AffineTransform3D mipmapTransform, final double[] anisotropy, final ValidRegion valid, final DoGParameters dog, final ExecutorService service )
 	{
 		final FinalInterval image = new FinalInterval( img );
 		final List< Interval > regions = dog.regions.intervals( vd, image, mipmapTransform );
@@ -159,14 +164,22 @@ public class DoG
 
 		if ( Double.isNaN( minIntensity ) || Double.isNaN( maxIntensity ) || Double.isInfinite( minIntensity ) || Double.isInfinite( maxIntensity ) || minIntensity == maxIntensity )
 		{
-			final float[] minmax = FusionTools.minMax( img, service );
+			// of the valid pixels of the view
+			final float[] minmax = valid.isEverything() ? FusionTools.minMax( img, service ) : BinaryMask.minMax( img, valid, DoGImgLib2.blockSize, service );
 			minIntensity = minmax[ 0 ];
 			maxIntensity = minmax[ 1 ];
+
+			if ( minIntensity > maxIntensity )
+			{
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " has no valid pixel, no interest points" );
+				return new ArrayList<>();
+			}
 
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): intensity range of the view = [" + minIntensity + ", " + maxIntensity + "] (computed once for all its regions, not set by the user)" );
 		}
 
 		final RandomAccessible extended = Views.extendMirrorSingle( img );
+		final RandomAccessible mask = ValidRegion.detectionMask( valid );
 		final List< List< InterestPoint > > perRegion = new ArrayList<>();
 
 		for ( final Interval region : regions )
@@ -175,7 +188,7 @@ public class DoG
 
 			final List< InterestPoint > points = DoGImgLib2.computeDoG(
 					extended,
-					null, // mask
+					mask, // null for a view without a mask
 					expanded,
 					dog.sigma,
 					anisotropy,
@@ -210,7 +223,8 @@ public class DoG
 	 * Detects the interest points of every present view in dog.toProcess and adds them to the map: the view is opened
 	 * at the downsampling (DownsampleTools.openAndDownsample, not virtual), DoGImgLib2.computeDoG runs on the entire
 	 * view, the detections are mapped to full resolution with the mipmap transform. A failing
-	 * view is logged and skipped.
+	 * view is logged and skipped. A view with a valid region (ValidRegion.of: a sheared view, whose image is a
+	 * zero-padded canvas) is detected with its mask, see DoGImgLib2.computeDoG; for every other view nothing changes.
 	 *
 	 * @param interestPoints - the map the detections are added to, one list per view
 	 * @param dog - the parameters (views, loader, downsampling, sigma, anisotropy, threshold, localization, intensity range, limit, CUDA)
@@ -238,12 +252,21 @@ public class DoG
 				final ExecutorService service = Threads.createFixedExecutorService( Threads.numThreads() );
 
 				// downsampling is not virtual!
-				final Pair<RandomAccessibleInterval, AffineTransform3D> input =
-						DownsampleTools.openAndDownsample(
+				final DownsampleTools.Opened opened =
+						DownsampleTools.openAndDownsampleDetailed(
 								dog.imgloader,
 								vd,
 								dog.downsampling(),
 								false );
+
+				final Pair<RandomAccessibleInterval, AffineTransform3D> input = new ValuePair<>( opened.img, opened.mipmapTransform );
+
+				// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared
+				final ValidRegion valid = ValidRegion.of( vd, opened );
+				final RandomAccessible mask = ValidRegion.detectionMask( valid );
+
+				if ( mask != null )
+					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " is detected inside its valid region only (a sheared view: the footprint of the raw stack in the image)" );
 
 				// the voxel size of the opened image per dimension relative to its finer lateral axis, the Gaussians become isotropic
 				// in physical units (without a z anisotropy only laterally; null = isotropic in pixels)
@@ -261,7 +284,7 @@ public class DoG
 					{
 						ips = DoGImgLib2.computeDoG(
 								(RandomAccessible)Views.extendMirrorSingle( input.getA() ),
-								null, // mask
+								mask, // null for a view without a mask
 								new FinalInterval( input.getA() ),
 								dog.sigma,
 								anisotropy,
@@ -283,7 +306,7 @@ public class DoG
 					}
 					else
 					{
-						ips = detectInRegions( vd, input.getA(), input.getB(), anisotropy, dog, service );
+						ips = detectInRegions( vd, input.getA(), input.getB(), anisotropy, valid, dog, service );
 					}
 				}
 				finally

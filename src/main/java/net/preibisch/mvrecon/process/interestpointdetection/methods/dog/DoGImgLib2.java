@@ -25,6 +25,7 @@ package net.preibisch.mvrecon.process.interestpointdetection.methods.dog;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Vector;
@@ -33,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import bdv.util.ConstantRandomAccessible;
 import ij.ImageJ;
@@ -82,6 +84,8 @@ import net.preibisch.mvrecon.process.fusion.ImagePortion;
 import net.preibisch.mvrecon.process.interestpointdetection.Localization;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyGauss;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyWeightedGauss;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.BlockValidity.Validity;
 import util.ImgLib2Tools;
 
 public class DoGImgLib2
@@ -91,6 +95,9 @@ public class DoGImgLib2
 	/** two detections closer than this in every dimension (pixels) are duplicates, only the first one is kept (removeDuplicates) */
 	public static final double duplicateDistance = 0.001;
 	public static enum SpecialPoint { INVALID, MIN, MAX };
+
+	/** whether it was logged that CUDA is not used with a mask */
+	private static final AtomicBoolean cudaWithMaskLogged = new AtomicBoolean( false );
 
 	public static void main ( String[] args )
 	{
@@ -150,7 +157,7 @@ public class DoGImgLib2
 	 */
 	public static < T extends RealType< T > > ArrayList< InterestPoint > computeDoG(
 			final RandomAccessible< T > input,
-			final RandomAccessible< T > mask,
+			final RandomAccessible< ? extends RealType< ? > > mask,
 			final Interval interval,
 			final double sigma,
 			final double threshold,
@@ -173,7 +180,7 @@ public class DoGImgLib2
 	 */
 	public static < T extends RealType< T > > ArrayList< InterestPoint > computeDoG(
 			final RandomAccessible< T > input,
-			final RandomAccessible< T > mask,
+			final RandomAccessible< ? extends RealType< ? > > mask,
 			final Interval interval,
 			final double sigma,
 			final double[] anisotropy,
@@ -195,8 +202,16 @@ public class DoGImgLib2
 	 * &gt;= threshold / 3 (otherwise) are detected (findPeaks), refined (localization 0 = none, 1 = quadratic fit,
 	 * keeping |value| &gt; threshold) and near-identical detections are removed (removeDuplicates)
 	 *
+	 * With a mask: the intensity range (if computed) is the one of the valid pixels, every Gaussian is computed from the
+	 * valid pixels only (LazyWeightedGauss: per block the plain Gaussian where everything the kernel reads is valid, so
+	 * the result there is the one without a mask; nothing where no pixel is valid; G*(image x mask) / G*mask where the
+	 * border of the mask crosses), a peak needs a valid pixel whose direct neighbours are all valid (findPeaks), also
+	 * after the localization has moved it, the intensity of a point is read from valid pixels, and CUDA is not used.
+	 *
 	 * @param input - the image, extended beyond the interval by the caller
-	 * @param mask - weights &gt; 0 where the image is valid, null = everywhere
+	 * @param mask - valid where it is &gt; 0 (binary), extended beyond the interval by the caller as the image is, null =
+	 * valid everywhere (the code path without a mask); the mask of a view is ValidRegion.detectionMask, a mask that
+	 * implements BlockValidity is asked per block instead of being read
 	 * @param interval - the interval to process
 	 * @param sigma - the sigma of the DoG detection (in pixels of the reference axis, see the variant with the anisotropy)
 	 * @param threshold - the minimal |DoG| of a detection
@@ -215,7 +230,7 @@ public class DoGImgLib2
 	 */
 	public static < T extends RealType< T > > ArrayList< InterestPoint > computeDoG(
 			final RandomAccessible< T > input,
-			final RandomAccessible< T > mask,
+			final RandomAccessible< ? extends RealType< ? > > mask,
 			final Interval interval,
 			final double sigma,
 			final double threshold,
@@ -245,7 +260,7 @@ public class DoGImgLib2
 	 */
 	public static < T extends RealType< T > > ArrayList< InterestPoint > computeDoG(
 			final RandomAccessible< T > input,
-			final RandomAccessible< T > mask,
+			final RandomAccessible< ? extends RealType< ? > > mask,
 			final Interval interval,
 			final double sigma,
 			final double[] anisotropy,
@@ -282,7 +297,7 @@ public class DoGImgLib2
 	 */
 	protected static < T extends RealType< T > > ArrayList< InterestPoint > detectPeaks(
 			final RandomAccessible< T > input,
-			final RandomAccessible< T > mask,
+			final RandomAccessible< ? extends RealType< ? > > mask,
 			final Interval interval,
 			final double sigma,
 			final double[] anisotropy,
@@ -309,6 +324,9 @@ public class DoGImgLib2
 		else
 			minInitialPeakValue = (float)threshold/3.0f;
 
+		// the mask as it is asked per block (null = no mask, the code path without a mask)
+		final BinaryMask valid = mask == null ? null : BinaryMask.of( mask );
+
 		final float min, max;
 		final boolean autoDetected;
 
@@ -319,7 +337,15 @@ public class DoGImgLib2
 			if ( mask == null )
 				minmax = FusionTools.minMax( Views.interval( input, interval ), service );
 			else
-				minmax = minMax( Views.interval( input, interval ), Views.interval( mask, interval ), service );
+				minmax = BinaryMask.minMax( Views.interval( input, interval ), valid, blockSize, service ); // of the valid pixels, blocks without one are not read
+
+			if ( mask != null && minmax[ 0 ] > minmax[ 1 ] )
+			{
+				if ( !silent )
+					IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): the mask has no valid pixel in the interval, no peaks." );
+
+				return new ArrayList<>();
+			}
 
 			min = minmax[ 0 ];
 			max = minmax[ 1 ];
@@ -353,12 +379,9 @@ public class DoGImgLib2
 		interval.min( minInterval );
 
 		final RandomAccessibleInterval< FloatType > gauss1, gauss2;
-		final RandomAccessible< FloatType > maskFloat;
 
 		if ( mask == null )
 		{
-			maskFloat = null;
-
 			if ( cuda == null )
 			{
 				gauss1 = LazyGauss.init( inputFloat, interval, new FloatType(), sigma1, blockSize );
@@ -373,10 +396,13 @@ public class DoGImgLib2
 		}
 		else
 		{
-			maskFloat = Converters.convert( mask, (i,o) -> o.set( i.getRealFloat() ), new FloatType());//ImgLib2Tools.convertVirtual( mask );
+			// the masked Gaussians exist in Java only
+			if ( cuda != null && !cudaWithMaskLogged.getAndSet( true ) )
+				IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): CUDA is not used for views with a mask (e.g. sheared views), their Gaussians are computed in Java (this message is shown once)." );
 
-			gauss1 = LazyWeightedGauss.init( inputFloat, maskFloat, interval, new FloatType(), sigma1, blockSize ); // mask zero oobs
-			gauss2 = LazyWeightedGauss.init( inputFloat, maskFloat, interval, new FloatType(), sigma2, blockSize );
+			// per block: the plain Gaussian where the mask is valid, nothing where it is not, the masked Gaussian where its border crosses
+			gauss1 = LazyWeightedGauss.init( inputFloat, valid, null, interval, new FloatType(), sigma1, blockSize );
+			gauss2 = LazyWeightedGauss.init( inputFloat, valid, null, interval, new FloatType(), sigma2, blockSize );
 		}
 
 		final RandomAccessibleInterval< FloatType > dog = Converters.convert(gauss2, gauss1, (iA,iB,o) -> o.setReal( ( iA.getRealDouble() - iB.getRealDouble() ) * K_MIN1_INV ), new FloatType() );
@@ -387,12 +413,17 @@ public class DoGImgLib2
 		if ( !silent )
 			IOFunctions.println("(" + new Date(System.currentTimeMillis()) + "): Detecting peaks." );
 
-		final ArrayList< SimplePeak > peaks = findPeaks( dogCached, maskFloat == null ? null : Views.interval( maskFloat, interval ), minInitialPeakValue, service );
+		final ArrayList< SimplePeak > peaks;
+
+		if ( valid == null )
+			peaks = findPeaks( dogCached, (RandomAccessibleInterval< FloatType >)null, minInitialPeakValue, service );
+		else
+			peaks = findPeaks( dogCached, valid, minInitialPeakValue, blockSize, service );
 
 		if ( !silent )
 			IOFunctions.println("(" + new Date(System.currentTimeMillis()) + "): Found " + peaks.size() + " initial peaks (before refinement)." );
 
-		final ArrayList< InterestPoint > finalPeaks;
+		ArrayList< InterestPoint > finalPeaks;
 
 		if ( localization == 0 )
 		{
@@ -425,11 +456,24 @@ public class DoGImgLib2
 			finalPeaks = Localization.computeGaussLocalization( peaks, null, sigma, findMin, findMax, minPeakValue );
 		}
 
+		// the localization can move a peak out of the valid region
+		if ( valid != null && localization != 0 )
+		{
+			final int before = finalPeaks.size();
+			finalPeaks = InterestPointTools.insideMask( finalPeaks, valid );
+
+			if ( !silent && finalPeaks.size() < before )
+				IOFunctions.println("(" + new Date(System.currentTimeMillis()) + "): " + ( before - finalPeaks.size() ) + " peaks left the valid region of the mask during the localization, they are dropped." );
+		}
+
 		// the sigma of the detection and the intensity of the (raw) input at the refined positions
 		for ( final InterestPoint ip : finalPeaks )
 			ip.setSigma( (float)sigma );
 
-		InterestPointTools.readIntensities( input, finalPeaks );
+		if ( valid == null )
+			InterestPointTools.readIntensities( input, finalPeaks );
+		else
+			InterestPointTools.readIntensities( input, valid, finalPeaks );
 
 		return finalPeaks;
 	}
@@ -667,6 +711,183 @@ public class DoGImgLib2
 		//taskExecutor.shutdown();
 
 		return dogPeaks;
+	}
+
+	/**
+	 * findPeaks with a mask that is asked per tile: the same peaks in the same order as the variant above finds with
+	 * the mask as an image (a peak is a pixel that is valid, whose direct neighbours are all valid, with |value| &gt;=
+	 * minValue that is an extremum of its 3x3x..x3 neighbourhood), but a tile without a valid pixel is not looked at
+	 * (the DoG is not computed there), a tile that is entirely valid is searched without reading the mask, and in the
+	 * other tiles the DoG is only read at the pixels that can be a peak.
+	 *
+	 * @param laPlace - the DoG; its outermost pixels are not searched
+	 * @param mask - the mask in the coordinates of the DoG; it can have fewer dimensions than the DoG (a stack of DoG
+	 * 		levels, whose last dimension is the scale: the mask of the image holds for every level)
+	 * @param minValue - the minimal |value| of a peak
+	 * @param tileSize - the size of the tiles (e.g. the blocks the DoG is computed in)
+	 * @param service - the executor, one task per tile
+	 * @return the peaks in the order of the pixels (the first dimension runs fastest)
+	 */
+	public static ArrayList< SimplePeak > findPeaks( final RandomAccessibleInterval< FloatType > laPlace, final BinaryMask mask, final float minValue, final int[] tileSize, final ExecutorService service )
+	{
+		final int n = laPlace.numDimensions();
+		final int m = mask.numDimensions();
+
+		final ArrayList< SimplePeak > dogPeaks = new ArrayList<>();
+		final Interval interval = Intervals.expand( laPlace, -1 );
+
+		if ( Intervals.isEmpty( interval ) )
+			return dogPeaks;
+
+		final ArrayList< Callable< ArrayList< SimplePeak > > > tasks = new ArrayList<>();
+
+		// tiles in the dimensions of the mask, a further dimension (the scale) is not cut
+		for ( final FinalInterval tile : BinaryMask.tiles( interval, Arrays.copyOf( tileSize, Math.min( tileSize.length, m ) ) ) )
+			tasks.add( () -> findPeaksInTile( laPlace, mask, tile, minValue ) );
+
+		try
+		{
+			for ( final Future< ArrayList< SimplePeak > > future : service.invokeAll( tasks ) )
+				dogPeaks.addAll( future.get() );
+		}
+		catch ( InterruptedException | ExecutionException e )
+		{
+			throw new RuntimeException( "Could not detect the peaks: " + e, e );
+		}
+
+		// the order of the pixels, as the search without tiles finds them
+		dogPeaks.sort( ( a, b ) ->
+		{
+			for ( int d = n - 1; d >= 0; --d )
+				if ( a.location[ d ] != b.location[ d ] )
+					return Integer.compare( a.location[ d ], b.location[ d ] );
+
+			return 0;
+		} );
+
+		return dogPeaks;
+	}
+
+	/**
+	 * The peaks of one tile, see findPeaks with a BinaryMask
+	 *
+	 * @param tile - the pixels to search, inside the DoG without its outermost pixels
+	 */
+	protected static ArrayList< SimplePeak > findPeaksInTile( final RandomAccessibleInterval< FloatType > laPlace, final BinaryMask mask, final Interval tile, final float minValue )
+	{
+		final int n = tile.numDimensions();
+		final int m = mask.numDimensions();
+
+		final ArrayList< SimplePeak > peaks = new ArrayList<>();
+
+		// the tile in the dimensions of the mask
+		final long[] maskMin = new long[ m ], maskMax = new long[ m ];
+
+		for ( int d = 0; d < m; ++d )
+		{
+			maskMin[ d ] = tile.min( d );
+			maskMax[ d ] = tile.max( d );
+		}
+
+		final FinalInterval maskTile = new FinalInterval( maskMin, maskMax );
+
+		if ( mask.validity( maskTile ) == Validity.ALL_INVALID )
+			return peaks;
+
+		// a peak is a valid pixel whose direct neighbours are all valid: null = every pixel of the tile
+		final FinalInterval expanded = Intervals.expand( maskTile, 1 );
+		final int[] maskSize = BinaryMask.size( maskTile );
+		byte[] candidates = null;
+
+		if ( mask.validity( expanded ) != Validity.ALL_VALID )
+		{
+			final int[] one = new int[ m ];
+			Arrays.fill( one, 1 );
+
+			candidates = new byte[ BinaryMask.numElements( maskSize ) ];
+			BinaryMask.erode( mask.read( expanded ), BinaryMask.size( expanded ), one, candidates );
+
+			final Validity validity = BinaryMask.validity( candidates );
+
+			if ( validity == Validity.ALL_INVALID )
+				return peaks;
+			else if ( validity == Validity.ALL_VALID )
+				candidates = null;
+		}
+
+		final RandomAccess< FloatType > center = laPlace.randomAccess();
+		final RandomAccess< Neighborhood< FloatType > > neighborhoods = new RectangleShape( 1, true ).neighborhoodsRandomAccessible( laPlace ).randomAccess();
+
+		final int[] size = BinaryMask.size( tile );
+		final int rows = BinaryMask.numElements( size ) / size[ 0 ];
+		final int maskRows = BinaryMask.numElements( maskSize ) / maskSize[ 0 ];
+
+		final long[] position = tile.minAsLongArray();
+		final int[] location = new int[ n ];
+		final int[] i = new int[ n ];
+
+		for ( int row = 0; row < rows; ++row )
+		{
+			// the mask is the same for every position of a further dimension
+			final int first = ( row % maskRows ) * size[ 0 ];
+			boolean positioned = false;
+
+			for ( int x = 0; x < size[ 0 ]; ++x )
+			{
+				if ( candidates != null && candidates[ first + x ] == 0 )
+				{
+					positioned = false;
+					continue;
+				}
+
+				position[ 0 ] = tile.min( 0 ) + x;
+
+				if ( positioned )
+				{
+					center.fwd( 0 );
+				}
+				else
+				{
+					center.setPosition( position );
+					positioned = true;
+				}
+
+				final float value = center.get().get();
+
+				// it can never be a desired peak as it is too low
+				if ( Math.abs( value ) < minValue )
+					continue;
+
+				neighborhoods.setPosition( position );
+
+				final SpecialPoint specialPoint = isSpecialPoint( neighborhoods.get().cursor(), value );
+
+				if ( specialPoint == SpecialPoint.INVALID )
+					continue;
+
+				for ( int d = 0; d < n; ++d )
+					location[ d ] = (int)position[ d ];
+
+				if ( specialPoint == SpecialPoint.MIN )
+					peaks.add( new SimplePeak( location, Math.abs( value ), true, false ) );
+				else
+					peaks.add( new SimplePeak( location, Math.abs( value ), false, true ) );
+			}
+
+			for ( int d = 1; d < n; ++d )
+			{
+				if ( ++i[ d ] < size[ d ] )
+				{
+					++position[ d ];
+					break;
+				}
+
+				i[ d ] = 0;
+				position[ d ] = tile.min( d );
+			}
+		}
+
+		return peaks;
 	}
 
 	final protected static SpecialPoint isSpecialPoint( final Cursor< FloatType > neighborhoodCursor, final float centerValue )
