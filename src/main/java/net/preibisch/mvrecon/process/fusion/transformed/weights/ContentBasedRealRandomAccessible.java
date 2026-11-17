@@ -41,6 +41,8 @@ import net.imglib2.view.Views;
 import net.preibisch.mvrecon.process.deconvolution.DeconViews;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.lazygauss.LazyGauss;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public class ContentBasedRealRandomAccessible implements RealRandomAccessible< FloatType >
 {
 	public static float defaultScale = 2048;

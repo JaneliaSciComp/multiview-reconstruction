@@ -38,6 +38,8 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.view.Views;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public class TransformView
 {
 	/**

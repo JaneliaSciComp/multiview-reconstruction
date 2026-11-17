@@ -37,6 +37,8 @@ import net.preibisch.mvrecon.process.fusion.transformed.weights.ContentBasedReal
 import net.preibisch.mvrecon.process.fusion.transformed.weights.TransformedRasteredRandomAccessible;
 import util.RealViews;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public class TransformWeight
 {
 	public static < T extends RealType< T > > RandomAccessibleInterval< FloatType > transformContentBased(

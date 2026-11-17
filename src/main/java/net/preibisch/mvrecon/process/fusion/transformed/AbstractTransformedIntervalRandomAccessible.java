@@ -30,6 +30,8 @@ import net.imglib2.interpolation.randomaccess.NLinearInterpolatorFactory;
 import net.imglib2.interpolation.randomaccess.NearestNeighborInterpolatorFactory;
 import net.imglib2.type.numeric.real.FloatType;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public abstract class AbstractTransformedIntervalRandomAccessible implements RandomAccessible< FloatType >
 {
 	final protected Interval interval;

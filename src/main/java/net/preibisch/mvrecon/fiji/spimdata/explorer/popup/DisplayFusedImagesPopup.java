@@ -65,8 +65,6 @@ public class DisplayFusedImagesPopup extends JMenu implements ExplorerWindowSeta
 {
 	public static int[] quickDownsampling = new int[]{ 1, 2, 3, 4, 8, 16 };
 	public static int defaultCache = 0;
-	public static int[] cellDim = new int[]{ 100, 100, 1 };
-	public static int maxCacheSize = 100000;
 
 	public static int defaultInterpolation = 1;
 	public static FusionType defaultFusionType = FusionType.AVG_BLEND;
@@ -241,16 +239,6 @@ public class DisplayFusedImagesPopup extends JMenu implements ExplorerWindowSeta
 							bbDS,
 							new FloatType(),
 							new DisplayImage().blocksize() );
-					/*
-					final ImagePlus imp =
-							FusionTools.display(
-									FusionTools.fuseVirtual(
-											spimData.getSequenceDescription().getImgLoader(),
-											registrations,
-											spimData.getSequenceDescription().getViewDescriptions(),
-											views, defaultUseBlending, false, defaultInterpolation, bbDS, null ),
-									imgType );
-					*/
 
 					final ImagePlus imp = DisplayImage.getImagePlusInstance( fused, bbDS, new DisplayImage().blocksize(), true, "Fused", 0, 255, DisplayImage.service ); // virtual: only viewed slices are fused
 

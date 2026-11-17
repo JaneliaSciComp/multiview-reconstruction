@@ -32,6 +32,8 @@ import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealPositionable;
 import net.imglib2.type.numeric.real.FloatType;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public class FusedRandomAccessibleInterval implements RandomAccessibleInterval< FloatType >
 {
 	public enum Fusion {AVG, MAX, FIRST_WINS};

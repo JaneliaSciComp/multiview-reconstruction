@@ -29,6 +29,8 @@ import net.imglib2.RealRandomAccessible;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.util.Util;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public class TransformedRasteredRandomAccessible< T > implements RandomAccessible< T >
 {
 	final RealRandomAccessible< T > realRandomAccessible;

@@ -64,11 +64,8 @@ import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval.Fusion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
-import net.preibisch.mvrecon.process.fusion.transformed.weightcombination.CombineWeightsRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.weightcombination.CombineWeightsRandomAccessibleInterval.CombineType;
 import net.preibisch.mvrecon.tests.OldFusion.Difference;
 
 /**
@@ -95,6 +92,7 @@ import net.preibisch.mvrecon.tests.OldFusion.Difference;
  * the views differ, and the outermost pixels have data for the new code only.</li>
  * </ul>
  */
+@SuppressWarnings( "deprecation" ) // the old building blocks are deprecated, they stay for BigStitcher
 public class TestBlkViews
 {
 	/** block size of the cached images of the tests: several blocks per view, not aligned with anything */
@@ -612,7 +610,7 @@ public class TestBlkViews
 
 	/**
 	 * The combiners over several views, registered differently: the weighted average against
-	 * {@code FusedRandomAccessibleInterval}, the sum of weights against {@code CombineWeightsRandomAccessibleInterval};
+	 * {@code FusedRandomAccessibleInterval}, the sum of weights against the old sum ({@link OldFusion#sum});
 	 * with and without bounds.
 	 */
 	@Test
@@ -660,7 +658,7 @@ public class TestBlkViews
 		final FinalInterval zeroMin = new FinalInterval( bb.dimensionsAsLongArray() );
 
 		// weighted average
-		final RandomAccessibleInterval< FloatType > oldFused = new FusedRandomAccessibleInterval( zeroMin, Fusion.AVG, oldImages, oldWeights );
+		final RandomAccessibleInterval< FloatType > oldFused = new FusedRandomAccessibleInterval( zeroMin, FusedRandomAccessibleInterval.Fusion.AVG, oldImages, oldWeights );
 		final RandomAccessibleInterval< FloatType > fused = BlkViews.cached( BlkViews.weightedAverage( images, weights, bounds ), bb, blockSize );
 
 		// 1. with the same weights for both (the old weights as blocks) only the interpolation differs:
@@ -718,21 +716,21 @@ public class TestBlkViews
 			oldMasks.add( TransformView.transformView( Views.interval( ConstantUtils.constantRandomAccessible( new FloatType( 1 ), 3 ), new FinalInterval( image( spimData, viewId ) ) ), model( viewId ), bb, 0, 0 ) );
 
 		final Difference diffAvg = OldFusion.compare(
-				new FusedRandomAccessibleInterval( zeroMin, Fusion.AVG, oldImages, oldMasks ),
+				new FusedRandomAccessibleInterval( zeroMin, FusedRandomAccessibleInterval.Fusion.AVG, oldImages, oldMasks ),
 				BlkViews.cached( BlkViews.weightedAverage( images, masks, bounds ), bb, blockSize ) );
 		System.out.println( "average of " + viewIds.size() + " views: " + diffAvg );
 		assertTrue( diffAvg.maxRel() < 2e-4, diffAvg.toString() ); // measured 2.0e-5
 
 		// sum of the weights, also of those that reach beyond the views
 		final Difference diffSum = OldFusion.compare(
-				new CombineWeightsRandomAccessibleInterval( zeroMin, oldWeights, CombineType.SUM ),
+				OldFusion.sum( oldWeights ),
 				BlkViews.cached( BlkViews.sum( weights, bounds ), bb, blockSize ) );
 		System.out.println( "sum of the weights: " + diffSum );
 		assertTrue( diffSum.max > 2 && diffSum.max <= 3, diffSum.toString() );
 		assertTrue( diffSum.maxAbs < 0.005, diffSum.toString() );
 
 		final RandomAccessibleInterval< FloatType > sumNegative = BlkViews.cached( BlkViews.sum( weightsNegative, boundsNegative ), bb, blockSize );
-		final Difference diffSumNegative = OldFusion.compare( new CombineWeightsRandomAccessibleInterval( zeroMin, oldWeightsNegative, CombineType.SUM ), sumNegative );
+		final Difference diffSumNegative = OldFusion.compare( OldFusion.sum( oldWeightsNegative ), sumNegative );
 		System.out.println( "sum of the weights with a negative border: " + diffSumNegative );
 		assertTrue( diffSumNegative.maxAbs < 0.005, diffSumNegative.toString() );
 
@@ -772,7 +770,7 @@ public class TestBlkViews
 
 		final RandomAccessibleInterval< FloatType > old = new FusedRandomAccessibleInterval(
 				new FinalInterval( bb.dimensionsAsLongArray() ),
-				Fusion.AVG,
+				FusedRandomAccessibleInterval.Fusion.AVG,
 				Arrays.asList( TransformView.transformView( nan, t1, bb, 0, 1 ), TransformView.transformView( seven, t2, bb, 0, 1 ) ),
 				Arrays.asList( TransformWeight.transformBlending( nan, border, range, t1, bb ), TransformWeight.transformBlending( seven, border, range, t2, bb ) ) );
 

@@ -86,7 +86,6 @@ import net.preibisch.mvrecon.process.boundingbox.BoundingBoxMinFilterThreshold;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval.Fusion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
@@ -103,6 +102,7 @@ import net.preibisch.mvrecon.tests.OldFusion.Difference;
  * For why the two fusions are not bit-identical see {@link TestBlkViews}; the fused images differ visibly only in the
  * few pixels at the rim of the fused data where all views are at the very beginning of their blending ramps.
  */
+@SuppressWarnings( "deprecation" ) // the old building blocks are deprecated, they stay for BigStitcher
 public class TestFusionPorts
 {
 	private SpimData2 spimData;
@@ -585,7 +585,7 @@ public class TestFusionPorts
 						newWeights.add( BlkViews.blending( d.getA(), border, blending, model ) );
 					}
 
-					final RandomAccessibleInterval< FloatType > oldFused = new FusedRandomAccessibleInterval( new FinalInterval( bbDS.dimensionsAsLongArray() ), Fusion.AVG, images, weights );
+					final RandomAccessibleInterval< FloatType > oldFused = new FusedRandomAccessibleInterval( new FinalInterval( bbDS.dimensionsAsLongArray() ), FusedRandomAccessibleInterval.Fusion.AVG, images, weights );
 
 					// the ported method
 					final RandomAccessibleInterval< FloatType > fused = FRCTools.fuseRAIs( input, downsampling, bb, interpolation );

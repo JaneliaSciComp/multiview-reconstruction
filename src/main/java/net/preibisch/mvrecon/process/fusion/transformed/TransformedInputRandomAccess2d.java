@@ -43,7 +43,9 @@ import net.imglib2.view.Views;
  * This is actually a two-dimensional implementation that represents itself as 3d to be compatible
  * 
  * @author preibisch
+ * @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews}
  */
+@Deprecated
 public class TransformedInputRandomAccess2d< T extends RealType< T > > implements Localizable, RandomAccess< FloatType >
 {
 	final boolean hasMinValue;

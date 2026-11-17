@@ -31,9 +31,11 @@ import mpicbg.spim.data.SpimDataException;
 import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
-import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RandomAccessibleInterval;
+import net.imglib2.algorithm.blocks.transform.Transform;
+import net.imglib2.algorithm.blocks.transform.Transform.Interpolation;
+import net.imglib2.converter.Converters;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
@@ -43,12 +45,9 @@ import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.export.DisplayImage;
-import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.blk.ContentBased;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
-import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
-import net.preibisch.mvrecon.process.fusion.transformed.weightcombination.CombineWeightsRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.weightcombination.CombineWeightsRandomAccessibleInterval.CombineType;
-import net.preibisch.mvrecon.process.fusion.transformed.weights.ContentBasedRealRandomAccessible;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
 import util.URITools;
 
@@ -102,7 +101,18 @@ public class WeightsExample
 			// input image as reference
 			final double[] usedDownsamplingFactors = new double[ 3 ];
 			final RandomAccessibleInterval inputImg = DownsampleTools.openDownsampled( imgloader, viewId, model, usedDownsamplingFactors );
-			final RandomAccessibleInterval transformedInput = TransformView.transformView( inputImg, model, bb, 0, 1 );
+
+			// from the pixels of the opened image to the bounding box, the images that are shown start at its min
+			final AffineTransform3D transform = new AffineTransform3D();
+			transform.setTranslation( -bb.min( 0 ), -bb.min( 1 ), -bb.min( 2 ) );
+			transform.concatenate( model );
+
+			final Interval interval = FusionTools.getFusedZeroMinInterval( bb );
+			final int[] blockSize = DoGImgLib2.blockSize;
+
+			// the transformed image, 0 outside of the view; everything is computed in blocks when it is displayed
+			final RandomAccessibleInterval< FloatType > transformedInput =
+					BlkViews.cached( BlkViews.image( inputImg, transform, 1, Float.NEGATIVE_INFINITY, 0 ), interval, blockSize );
 
 			final float[] blending =  Util.getArrayFromValue( FusionTools.defaultBlendingRange, 3 );
 			final float[] border = Util.getArrayFromValue( FusionTools.defaultBlendingBorder, 3 );
@@ -112,10 +122,11 @@ public class WeightsExample
 			FusionTools.adjustBlending( spimData.getSequenceDescription().getViewDescription( viewId ), blending, border, model );
 			System.out.println( "Adjusted blending = " + Util.printCoordinates( blending ) );
 			System.out.println( "Adjusted border = " + Util.printCoordinates( border ) );
-			final RandomAccessibleInterval< FloatType > transformedBlending = TransformWeight.transformBlending( inputImg, border, blending, model, bb );
+			final RandomAccessibleInterval< FloatType > transformedBlending =
+					BlkViews.cached( BlkViews.blending( inputImg, border, blending, transform ), interval, blockSize );
 
-			final double[] sigma1 = Util.getArrayFromValue( FusionTools.defaultContentBasedSigma1, 3 );
-			final double[] sigma2 = Util.getArrayFromValue( FusionTools.defaultContentBasedSigma2, 3 );
+			final double[] sigma1 = Util.getArrayFromValue( ContentBased.defaultContentBasedSigma1, 3 );
+			final double[] sigma2 = Util.getArrayFromValue( ContentBased.defaultContentBasedSigma2, 3 );
 			System.out.println( "Default sigma1 = " + Util.printCoordinates( sigma1 ) );
 			System.out.println( "Default sigma2 = " + Util.printCoordinates( sigma2 ) );
 			// adjust both for z-scaling (anisotropy), downsampling, and registrations itself
@@ -123,18 +134,14 @@ public class WeightsExample
 			System.out.println( "Adjusted sigma1 = " + Util.printCoordinates( sigma1 ) );
 			System.out.println( "Adjusted sigma2 = " + Util.printCoordinates( sigma2 ) );
 
-			final RandomAccessibleInterval< FloatType > transformedContentBased = TransformWeight.transformContentBased(
-					inputImg,
-					sigma1, sigma2,
-					DoGImgLib2.blockSize, ContentBasedRealRandomAccessible.defaultScale,
-					model, bb );
+			// the content-based weight of the image, transformed as the fusion does it
+			final RandomAccessibleInterval< FloatType > transformedContentBased = BlkViews.cached(
+					ContentBased.create( inputImg, sigma1, sigma2, ContentBased.defaultScale ).andThen( Transform.affine( transform, Interpolation.NLINEAR ) ),
+					interval, blockSize );
 
+			// the fusion multiplies the two weights
 			final RandomAccessibleInterval< FloatType > combinedWeights =
-					new CombineWeightsRandomAccessibleInterval(
-							new FinalInterval( transformedBlending ),
-							transformedBlending,
-							transformedContentBased,
-							CombineType.MUL );
+					Converters.convert( transformedBlending, transformedContentBased, ( b, c, o ) -> o.set( b.get() * c.get() ), new FloatType() );
 
 			FusionTools.getImagePlusInstance( transformedInput, true, "inputImg", 0, 255, DisplayImage.service ).show();
 			FusionTools.getImagePlusInstance( transformedBlending, true, "blending", 0, 1, DisplayImage.service ).show();

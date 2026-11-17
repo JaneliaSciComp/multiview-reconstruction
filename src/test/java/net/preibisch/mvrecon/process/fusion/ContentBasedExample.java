@@ -27,12 +27,14 @@ import java.io.File;
 import ij.ImageJ;
 import ij.ImagePlus;
 import mpicbg.spim.data.SpimDataException;
+import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.img.Img;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.process.export.DisplayImage;
-import net.preibisch.mvrecon.process.fusion.transformed.weights.ContentBasedRealRandomAccessible;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.blk.ContentBased;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
 
 public class ContentBasedExample
@@ -50,8 +52,8 @@ public class ContentBasedExample
 
 	public static void testContentBased( final Img< FloatType > img )
 	{
-		final double[] sigma1 = Util.getArrayFromValue( FusionTools.defaultContentBasedSigma1, 3 );
-		final double[] sigma2 = Util.getArrayFromValue( FusionTools.defaultContentBasedSigma2 / 10, 3 );
+		final double[] sigma1 = Util.getArrayFromValue( ContentBased.defaultContentBasedSigma1, 3 );
+		final double[] sigma2 = Util.getArrayFromValue( ContentBased.defaultContentBasedSigma2 / 10, 3 );
 
 		final double scaling = 2.0;
 
@@ -63,13 +65,12 @@ public class ContentBasedExample
 		sigma1[ 2 ] /= scaling * 5.0;
 		sigma2[ 2 ] /= scaling * 5.0;
 
-		IOFunctions.println( "Computing ... " + Util.printCoordinates( sigma1 ) + ", " + Util.printCoordinates( sigma2 ) );
+		IOFunctions.println( "Content-based weight with " + Util.printCoordinates( sigma1 ) + ", " + Util.printCoordinates( sigma2 ) );
 
-		ContentBasedRealRandomAccessible cb = new ContentBasedRealRandomAccessible( img, sigma1, sigma2, DoGImgLib2.blockSize, ContentBasedRealRandomAccessible.defaultScale );
+		// the weight of the block-based fusion, computed in blocks when it is displayed
+		final BlockSupplier< FloatType > cb = ContentBased.create( img, sigma1, sigma2, ContentBased.defaultScale );
 
-		IOFunctions.println( "Done ... " );
-
-		final ImagePlus imp = FusionTools.getImagePlusInstance( cb.getEntropy(), true, "brain", Double.NaN, Double.NaN, DisplayImage.service );
+		final ImagePlus imp = FusionTools.getImagePlusInstance( BlkViews.cached( cb, img, DoGImgLib2.blockSize ), true, "brain", Double.NaN, Double.NaN, DisplayImage.service );
 		imp.show();
 	}
 }

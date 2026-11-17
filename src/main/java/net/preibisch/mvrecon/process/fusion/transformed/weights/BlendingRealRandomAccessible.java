@@ -35,7 +35,9 @@ import net.imglib2.type.numeric.real.FloatType;
  * 
  * @author Stephan Preibisch (stephan.preibisch@gmx.de)
  *
+ * @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews}
  */
+@Deprecated
 public class BlendingRealRandomAccessible implements RealRandomAccessible< FloatType >
 {
 	final Interval interval;

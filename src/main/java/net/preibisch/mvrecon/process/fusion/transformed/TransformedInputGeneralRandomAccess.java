@@ -43,7 +43,9 @@ import net.imglib2.view.Views;
  * @author preibisch
  *
  * @param <T> pixel type
+ * @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews}
  */
+@Deprecated
 public class TransformedInputGeneralRandomAccess< T extends RealType< T > > extends AbstractLocalizableInt implements RandomAccess< FloatType >
 {
 	final RandomAccessibleInterval< T > img;

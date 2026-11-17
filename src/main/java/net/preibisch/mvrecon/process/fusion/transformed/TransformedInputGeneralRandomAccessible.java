@@ -32,6 +32,8 @@ import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
 
+/** @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews} */
+@Deprecated
 public class TransformedInputGeneralRandomAccessible< T extends RealType< T > > implements RandomAccessible< FloatType >
 {
 	final RandomAccessibleInterval< T > img;

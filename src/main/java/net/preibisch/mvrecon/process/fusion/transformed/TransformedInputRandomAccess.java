@@ -35,7 +35,9 @@ import net.imglib2.type.numeric.real.FloatType;
  * and return 0 outside by default (can be changed).
  * 
  * @author preibisch
+ * @deprecated kept for BigStitcher until it is ported to {@link net.preibisch.mvrecon.process.fusion.blk.BlkViews}
  */
+@Deprecated
 public class TransformedInputRandomAccess< T extends RealType< T > > extends AbstractTransformedImgRandomAccess< T >
 {
 	final AffineTransform3D transform;

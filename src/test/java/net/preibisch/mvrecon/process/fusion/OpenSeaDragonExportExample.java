@@ -27,6 +27,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import javax.swing.ImageIcon;
 import javax.swing.JFrame;
@@ -44,23 +45,18 @@ import ij.ImageJ;
 import mpicbg.spim.data.SpimDataException;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
-import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
-import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.blocks.BlockSupplier;
-import net.imglib2.converter.ColorChannelOrder;
-import net.imglib2.converter.Converters;
-import net.imglib2.type.numeric.ARGBType;
+import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
-import net.imglib2.view.Views;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxMaximal;
 import net.preibisch.mvrecon.process.export.OpenSeaDragon.OpenSeaDragonImgLib2;
-import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import util.URITools;
 
 public class OpenSeaDragonExportExample
@@ -137,30 +133,13 @@ public class OpenSeaDragonExportExample
 		System.out.println( "Interval: " + Util.printInterval( bb ));
 
 		//
-		// display virtually fused
+		// the channels, fused in 8 bit
 		//
-		final RandomAccessibleInterval< FloatType > virtualRed = FusionTools.fuseVirtual( spimData, viewIdsRed, FusionType.AVG_BLEND, bb );
-		final RandomAccessibleInterval< FloatType > virtualGreen = FusionTools.fuseVirtual( spimData, viewIdsGreen, FusionType.AVG_BLEND, bb );
-		final RandomAccessibleInterval< FloatType > virtualBlue = FusionTools.fuseVirtual( spimData, viewIdsBlue, FusionType.AVG_BLEND, bb );
+		final BlockSupplier< UnsignedByteType > r8bit = fuse( spimData, viewIdsRed, bb );
+		final BlockSupplier< UnsignedByteType > g8bit = fuse( spimData, viewIdsGreen, bb );
+		final BlockSupplier< UnsignedByteType > b8bit = fuse( spimData, viewIdsBlue, bb );
 
-		final RandomAccessibleInterval< UnsignedByteType > r8bit = Converters.convertRAI( virtualRed, (i,o) -> o.set( Math.min( 255, Math.max( 0, (int)i.get() ) ) ), new UnsignedByteType() );
-		final RandomAccessibleInterval< UnsignedByteType > g8bit = Converters.convertRAI( virtualGreen, (i,o) -> o.set( Math.min( 255, Math.max( 0, (int)i.get() ) ) ), new UnsignedByteType() );
-		final RandomAccessibleInterval< UnsignedByteType > b8bit = Converters.convertRAI( virtualBlue, (i,o) -> o.set( Math.min( 255, Math.max( 0, (int)i.get() ) ) ), new UnsignedByteType() );
-
-		final RandomAccessibleInterval<ARGBType> rgb = Converters.mergeARGB( Views.stack( r8bit, g8bit, b8bit ) , ColorChannelOrder.RGB );
-
-		//final OpenSeaDragonImgLib2 osd = new OpenSeaDragonImgLib2( rgb );
-		final OpenSeaDragonImgLib2 osd =
-				new OpenSeaDragonImgLib2( BlockSupplier.of( r8bit ), BlockSupplier.of( g8bit ), BlockSupplier.of( b8bit ), new FinalInterval( virtualRed ));
-
-		//osd.read( new Rectangle(5000, 100, 1024, 768 ));
-		//SimpleMultiThreading.threadHaltUnClean();
-
-		//ImageJFunctions.show( rgb, DeconViews.createExecutorService() );
-
-		//DisplayImage.getImagePlusInstance( virtualRed, true, "Fused, Virtual red", 0, 255 ).show();
-		//DisplayImage.getImagePlusInstance( virtualGreen, true, "Fused, Virtual green", 0, 255 ).show();
-		//DisplayImage.getImagePlusInstance( virtualBlue, true, "Fused, Virtual blue", 0, 255 ).show();
+		final OpenSeaDragonImgLib2 osd = new OpenSeaDragonImgLib2( r8bit, g8bit, b8bit, bb );
 
 		final int tileSize = 254;
 		final int tileOverlap = 1;
@@ -175,6 +154,31 @@ public class OpenSeaDragonExportExample
 		spb.buildPyramid(pir, "troy", archiver, Runtime.getRuntime().availableProcessors() );
 
 		System.out.println( "done. [" + (System.currentTimeMillis() - time ) + " ms]" );
+	}
+
+	/**
+	 * @return the views fused with blending in the bounding box (2d views in the plane z = 0), in 8 bit (clamped)
+	 */
+	private static BlockSupplier< UnsignedByteType > fuse( final SpimData2 spimData, final List< ViewId > viewIds, final Interval bb )
+	{
+		final Map< ViewId, AffineTransform3D > registrations =
+				TransformVirtual.adjustAllTransforms( viewIds, spimData.getViewRegistrations().getViewRegistrations(), Double.NaN, Double.NaN );
+
+		final Interval interval = FusionTools.adjustFor2d( viewIds, spimData.getSequenceDescription().getViewDescriptions(), registrations, bb );
+
+		return BlkAffineFusion.init(
+				null,
+				spimData.getSequenceDescription().getImgLoader(),
+				viewIds,
+				registrations,
+				spimData.getSequenceDescription().getViewDescriptions(),
+				FusionType.AVG_BLEND,
+				Double.NaN,
+				1,
+				null,
+				interval,
+				new UnsignedByteType(),
+				new int[] { 256, 256, 1 } ).threadSafe();
 	}
 
 }

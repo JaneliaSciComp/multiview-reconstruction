@@ -30,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import ij.ImageJ;
 import mpicbg.spim.data.SpimDataException;
 import mpicbg.spim.data.sequence.ViewId;
+import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.img.array.ArrayImgFactory;
 import net.imglib2.type.numeric.real.FloatType;
 import net.preibisch.legacy.io.IOFunctions;
@@ -40,7 +41,9 @@ import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxMinFilterThreshold;
 import net.preibisch.mvrecon.process.deconvolution.DeconViews;
-import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.export.DisplayImage;
+import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import util.URITools;
 
 /**
@@ -83,6 +86,23 @@ public class RealDataBoundingBoxExample
 
 		service.shutdown();
 
-		FusionTools.displayCopy( FusionTools.fuseVirtual( spimData, viewIds, FusionType.AVG_BLEND, 1, bb, null ), estimation.getMinIntensity(), estimation.getMaxIntensity() ).show();
+		// the views fused in the estimated bounding box
+		final int[] blockSize = new DisplayImage().blocksize();
+
+		final BlockSupplier< FloatType > fused = BlkAffineFusion.init(
+				null,
+				spimData.getSequenceDescription().getImgLoader(),
+				viewIds,
+				TransformVirtual.adjustAllTransforms( viewIds, spimData.getViewRegistrations().getViewRegistrations(), Double.NaN, Double.NaN ),
+				spimData.getSequenceDescription().getViewDescriptions(),
+				FusionType.AVG_BLEND,
+				Double.NaN,
+				1,
+				null,
+				bb,
+				new FloatType(),
+				blockSize );
+
+		DisplayImage.getImagePlusInstance( fused, bb, blockSize, false, "Fused", estimation.getMinIntensity(), estimation.getMaxIntensity(), DisplayImage.service ).show();
 	}
 }

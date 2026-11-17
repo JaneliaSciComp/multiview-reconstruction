@@ -63,7 +63,6 @@ import net.preibisch.mvrecon.process.fusion.intensity.Coefficients;
 import net.preibisch.mvrecon.process.fusion.intensity.IntensityCorrection;
 import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
 import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval.Fusion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
@@ -76,6 +75,7 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * {@link FusedRandomAccessibleInterval}), without {@code FusionTools.fuseVirtual}, and the measures two images are
  * compared by.
  */
+@SuppressWarnings( "deprecation" ) // the old building blocks are deprecated, they stay for BigStitcher
 public class OldFusion
 {
 	/**
@@ -174,7 +174,7 @@ public class OldFusion
 			weights.add( TransformWeight.transformBlending( new FinalInterval( inputImg ), border, blending, model, bb ) );
 		}
 
-		return new FusedRandomAccessibleInterval( new FinalInterval( bb.dimensionsAsLongArray() ), Fusion.AVG, images, weights );
+		return new FusedRandomAccessibleInterval( new FinalInterval( bb.dimensionsAsLongArray() ), FusedRandomAccessibleInterval.Fusion.AVG, images, weights );
 	}
 
 	/** A view of a virtual view of the deconvolution: what the weights and the bounds of its data are computed from. */
@@ -220,8 +220,7 @@ public class OldFusion
 	 * ({@code TransformView}), averaged with the blending of the fusion as weights
 	 * ({@code FusedRandomAccessibleInterval}); it is 0 where no view of the group has a weight;</li>
 	 * <li>the weight: the sum over the views of the blending of the deconvolution, whose border can be negative
-	 * (it was {@code CombineWeightsRandomAccessibleInterval} with {@code CombineType.SUM}: added up in double,
-	 * stored as float);</li>
+	 * ({@link #sum(List)});</li>
 	 * <li>the normalized weight ({@code NormalizingRandomAccessibleInterval}, which did not change).</li>
 	 * </ul>
 	 * Both blendings are adjusted to the scaling of each view ({@code FusionTools.adjustBlending}).
@@ -299,24 +298,9 @@ public class OldFusion
 			}
 
 			final Img< FloatType > image = FusionTools.copyImgNoTranslation(
-					new FusedRandomAccessibleInterval( zeroMin, Fusion.AVG, images, weightsFusion ), new ArrayImgFactory<>( new FloatType() ), new FloatType(), null );
+					new FusedRandomAccessibleInterval( zeroMin, FusedRandomAccessibleInterval.Fusion.AVG, images, weightsFusion ), new ArrayImgFactory<>( new FloatType() ), new FloatType(), null );
 
-			// the sum of the weights of the views
-			final Img< FloatType > weight = ArrayImgs.floats( zeroMin.dimensionsAsLongArray() );
-			final List< Cursor< FloatType > > w = new ArrayList<>();
-
-			for ( final RandomAccessibleInterval< FloatType > weightDecon : weightsDecon )
-				w.add( Views.flatIterable( FusionTools.copyImgNoTranslation( weightDecon, new ArrayImgFactory<>( new FloatType() ), new FloatType(), null ) ).cursor() );
-
-			for ( final FloatType sum : weight )
-			{
-				double sumW = 0;
-
-				for ( final Cursor< FloatType > c : w )
-					sumW += c.next().getRealDouble();
-
-				sum.set( ( float )sumW );
-			}
+			final Img< FloatType > weight = sum( weightsDecon );
 
 			inputs.groups.add( group );
 			inputs.images.add( image );
@@ -333,6 +317,34 @@ public class OldFusion
 			inputs.normalizedWeights.add( FusionTools.copyImgNoTranslation( normalizedWeights.get( group ), new ArrayImgFactory<>( new FloatType() ), new FloatType(), null ) );
 
 		return inputs;
+	}
+
+	/**
+	 * The sum of weights as the old code computed it ({@code CombineWeightsRandomAccessibleInterval} with
+	 * {@code CombineType.SUM}, which was removed with the old virtual fusion): added up in double, stored as float.
+	 *
+	 * @param weights - images of the same size
+	 * @return their sum, copied into memory, zero-min
+	 */
+	public static Img< FloatType > sum( final List< ? extends RandomAccessibleInterval< FloatType > > weights )
+	{
+		final Img< FloatType > sum = ArrayImgs.floats( weights.get( 0 ).dimensionsAsLongArray() );
+		final List< Cursor< FloatType > > w = new ArrayList<>();
+
+		for ( final RandomAccessibleInterval< FloatType > weight : weights )
+			w.add( Views.flatIterable( FusionTools.copyImgNoTranslation( weight, new ArrayImgFactory<>( new FloatType() ), new FloatType(), null ) ).cursor() );
+
+		for ( final FloatType s : sum )
+		{
+			double sumW = 0;
+
+			for ( final Cursor< FloatType > c : w )
+				sumW += c.next().getRealDouble();
+
+			s.set( ( float )sumW );
+		}
+
+		return sum;
 	}
 
 	/**

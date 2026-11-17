@@ -49,7 +49,6 @@ import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxTools;
-import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.overlap.ParallelepipedOverlap;
 import util.Lazy;
@@ -60,7 +59,6 @@ public class LazyFusionTools {
 	public static int defaultNonrigidExpansion = 50;
 
 	public static int[] defaultBlockSize2d = new int[] { 256, 256 };
-	public static int[] defaultBlockSize3d = DoGImgLib2.blockSize;
 
 	public static <T extends RealType<T> & NativeType<T>> RandomAccessibleInterval<T> initLazy(
 			final Consumer<RandomAccessibleInterval<T>> consumer,
