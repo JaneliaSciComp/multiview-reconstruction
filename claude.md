@@ -714,6 +714,76 @@ dataset). `TestXYAnisotropy`: before any change the y-coarse dataset already det
 (98-100% of the detections within 1 px, fused images correlate at 0.996); the x-coarse one did not (157 of 171 detections,
 85% found again) and does now (170, 98-100%, 0.998). `TestInterestPointEmbedding.unequalPixelSizesInXAndY`.
 
+## Sheared Volumes and Per-View Masks (2026-11-16/17)
+
+Stage-scanned stacks (the image planes are sheared against each other, e.g. diSPIM stage scans) are loaded without
+deskewing the pixels, and every view can carry a binary mask. **The design, the decisions and what was built are in
+`shearing-masks-design.md` at the repository root (section 16 = implementation notes: what is in the code, how the
+open points were settled, limits); the discussion record is `shearing-masks.md`.** Read the design before touching any
+of this. Built in one overnight run on branch `shear-aniso_xy` (MVR and BigStitcher-Spark), validated on synthetic
+data and on the Shroff example (`ShroffShearExample`, design 16.4); nothing with a display was tried.
+
+**Sheared views in three sentences.** The raw stack stays as it is on disk. `ShearViewerImgLoader` (wraps a viewer +
+multi-resolution loader: N5, OME-Zarr, HDF5) serves the "canvas": plane z shifted by `n * z` whole pixels (n = the
+shear rounded half away from zero, per pyramid level its own), padded with zeros. The leftover `s - n` is part of the
+view's "calibration" transform, so everything downstream sees an ordinary view whose image has padding.
+
+- **Convention**: deskewed X = x + sx * z (raw pixels per plane; `sy` likewise). The shear and the raw size are a view
+  setup attribute (`fiji.spimdata.shear.Shear`, XML `<shear>` + `<Attributes name="shear">`); all geometry is
+  `ShearGeometry` (per level: integer shear, leftover, canvas size and offset, raw <-> canvas, level transform with its
+  shear term, raw box, valid raw box, skew). `ViewCalibration` builds the calibration with the leftover.
+- **The way in is the resave** (`Resave_N5Api` with `ParametersResaveN5Api.shear / planeSpacing`, helpers
+  `fiji.plugin.resave.{ShearResave, ShearPyramid}`): z of the ordinary views is the stage step, the resave is told the
+  plane spacing; pyramids are xy-only until z may be halved ("late raw z join"), one schedule for all views; TIFF and
+  HDF5 resaves refuse sheared views. `ShearValidation` / plugin "Validate Shear" checks the leftover that the current
+  registration implies and re-rounds the integer shear.
+- **Padding is not data.** `ViewExtent` (box + affine) is the extent of a view for planning; overlap tests are exact
+  (`SimpleBoundingBoxOverlap` = bounding-box sweep, then `ParallelepipedOverlap`, padding 1.5 world px so that
+  axis-aligned grids keep their pairs). `process.validregion.ValidRegion.of( view, opened[, masks] )` is where a view
+  may be used on an opened image (a lazy 0/255 mask with per-block answers): footprint without a border of `|n|` on
+  the sheared axis, AND the view's mask. Detection (DoG and scale space: weighted blur, 3x3x3 rejection, z slabs
+  `DetectionRegions`), fusion (`BlkAffineFusion` with `ShearedViews`, `MaskedViews`), intensity matching
+  (`ValidPixels`) and the embedding patches ask it. New code that reads pixels of a view must ask it too, and code that
+  sizes something by "the image of the view" must use the extent.
+- **Seeing through the wrapper**: `WrappedImgLoaders.belowShear( loader )` wherever code branches on the loader class.
+- **Fusion**: `FusionType.DEEPEST_INSIDE_WINS` ("Pixel Deepest Inside Its View Wins (sheared views)") next to
+  closest-pixel-wins, which is unchanged; content-based types refuse sheared views. The old virtual fusion
+  (`FusionTools.fuseVirtual`) and the old non-rigid fusion are gone; `process.fusion.blk.BlkViews` is the public
+  per-view interface (deconvolution input, automatic bounding box, grouped preview, quality estimate); 21 old classes
+  under `process.fusion.transformed` stay `@Deprecated` only because BigStitcher 3.1.0 uses them.
+- **Per-view interface**: `BlkViews.region( data, view, factors, image, imageToTarget[, interpolation] )` gives a
+  `ViewRegion` (the usable box of a view and its transform, with the view's mask joined); callers that build per-view
+  masks, weights or "has data" images use it and need to know nothing about shear or masks. PSFs of a sheared view
+  are in canvas pixels and are transformed with the view's whole model.
+- **Refused for sheared views**: splitting, the explorer's flat-field action, content-based fusion,
+  thin-plate-spline fusion, TIFF/HDF5 resave, the FRC quality measurement, assigning or averaging PSFs across views
+  with a different leftover.
+
+**Masks** (`fiji.spimdata.masks`, `SpimData2.getViewMasks()`, XML `<ViewMasks>`): one mask per view = a stored mask
+(8-bit OME-Zarr in `masks.zarr` next to the XML, 3D or 2D with its plane, at a downsampling, AND pyramid; `MaskStore`)
+and/or a box set (additive / subtractive boxes with open bounds and an optional affine, in the XML), both in the
+coordinates of the stored image (the raw stack). `MaskTools` (add / remove boxes, a world bounding box frozen with the
+registration, import, assign), plugin `Import_Masks`, explorer popup `MasksPopup`. Valid = 255. The fusion takes a
+pixel from a view only where every source pixel of its interpolation is valid (`TransformedMask`, which repeats the
+arithmetic of imglib2's block transform: the bit-exact tests in `TestMaskedFusion` guard it); blended and content-based
+fusion types are refused for views with masks (the dialog falls back to the plain average), and for the same reason
+(no blending towards a mask edge, and deliberately no hard step instead) the deconvolution refuses views with masks.
+Detection, intensity matching (`ValidPixels`, also the bleaching option `maskedBleaching`), the quality measurement
+and PSF extraction use only valid pixels. Splitting refuses a dataset with masks.
+
+**Tests**: `TestShearGeometry`, `TestShearLoader`, `TestViewCalibration`, `TestShearPyramid`, `TestShearResave`,
+`TestViewExtent`, `TestExactOverlap`, `TestValidRegion`, `TestMaskedDetection`, `TestShearDetection`,
+`TestDetectionRegions`, `TestShearedFusion`, `TestShearedIntensity`, `TestShearValidation`, `TestShearEmbedding`,
+`TestWrappedImgLoaders`, `TestViewMasks`, `TestMaskStore`, `TestMaskedValidRegion`, `TestMaskedFusion`,
+`TestMaskedIntensity`, `TestMaskedQualityAndPSF`, `TestShearedViewRegions`, `TestShearedViewConsumers`,
+`TestMaskedViewConsumers`, `TestBlkViews`, `TestFusionPorts`, `TestDeconvolutionInputs`, and `TestShearPipeline` (resave, both detections,
+registration, fusion on one dataset with the XML reloaded in between, against the same specimen as ordinary tiles).
+
+**Not built** (design sections 11, 12.2, 14): the "BDV properties" window and masks in BigDataViewer, BigStitcher
+(port to MVR 11, masked cross correlation, removal of its skew action), splitting of sheared views, blending towards a
+mask edge, thin-plate-spline fusion in the GUI. Open decisions: design 16.10. BigStitcher-Spark's side: design 16.9
+(build it against `mvn install -DskipTests` of this branch).
+
 ## N5 / Zarr Export
 
 ### Two Workflows
