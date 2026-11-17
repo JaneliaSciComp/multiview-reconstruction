@@ -33,7 +33,6 @@ import ij.ImageJ;
 import ij.plugin.PlugIn;
 import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.registration.ViewRegistrations;
-import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.FinalInterval;
@@ -142,8 +141,7 @@ public class Image_Quality implements PlugIn
 			if ( Calibrateable.class.isInstance( exporter ) )
 				((Calibrateable)exporter).setCalibration( transformedCal.getA(), transformedCal.getB() );
 
-			// img loading and registrations
-			final ImgLoader imgLoader = spimData.getSequenceDescription().getImgLoader();
+			// registrations
 			final ViewRegistrations registrations = spimData.getViewRegistrations();
 
 			final ArrayList< Pair< RandomAccessibleInterval< FloatType >, AffineTransform3D > > data = new ArrayList<>();
@@ -171,8 +169,9 @@ public class Image_Quality implements PlugIn
 					transform.preConcatenate( aniso );
 				}
 
+				// measured only where the view is valid (the footprint of a sheared view, the mask of the view)
 				final FRCRealRandomAccessible< FloatType > frc =
-						FRCTools.computeFRC( viewId, imgLoader, quality.getFRCStepSize(), quality.getFFTSize(), quality.getUseRelativeFRC() );
+						FRCTools.computeFRC( spimData, viewId, quality.getFRCStepSize(), quality.getFFTSize(), quality.getUseRelativeFRC() );
 
 				data.add( new ValuePair<>( frc.getRandomAccessibleInterval(), transform ) );
 				dataViews.add( viewId );

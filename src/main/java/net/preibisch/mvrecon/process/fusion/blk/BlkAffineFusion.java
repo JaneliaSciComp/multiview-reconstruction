@@ -164,7 +164,9 @@ public class BlkAffineFusion
 	 * the mask is looked up on the pyramid level the view is opened at, {@code ViewMaskRegion}). The mask of a view
 	 * is ANDed with the mask of its image box (for a sheared view its valid raw box) and used per fusion type as
 	 * {@link MaskedViews} says: a 0/1 weight for the average, the mask of the "tile wins" and maximum types, and a
-	 * view never wins a pixel where its mask is 0.
+	 * view never wins a pixel where its mask is 0. Intensity adjustments are applied as without masks; only for
+	 * coefficients that were computed with masked bleaching ({@link Coefficients#maskedBleaching()}) the masks also
+	 * say which voxels the earlier views have bleached, as they did in the matching.
 	 * <p>
 	 * <b>Refused</b> with an {@code IllegalArgumentException} if any view of {@code viewIds} has a mask:
 	 * {@link FusionType#AVG_BLEND}, {@link FusionType#AVG_BLEND_CONTENT} and {@link FusionType#AVG_CONTENT}
@@ -328,10 +330,11 @@ public class BlkAffineFusion
 			// coefficients matched on unbleached intensities apply to unbleached intensities (as the preview does it):
 			// model maps the opened (downsampled) image to global. Which voxels the earlier views have bleached is
 			// counted as the matching counted it: by the footprints of the views (for a sheared view its raw stack,
-			// not its padded image), or only where the earlier views are valid, as stored with the coefficients
+			// not its padded image), or only where the earlier views are valid (inside their masks), as stored
+			// with the coefficients
 			final Coefficients coefficients = stored == null || stored.bleachFactor() == 0 ? stored
 					: stored.withBleaching( net.preibisch.mvrecon.process.fusion.intensity.Bleaching.of( viewId, model,
-							stored.bleachFactor(), stored.maskedBleaching(), sortedViewIds, viewRegistrations, viewDescriptions ) );
+							stored.bleachFactor(), stored.maskedBleaching(), sortedViewIds, viewRegistrations, viewDescriptions, masks ) );
 
 			// the coefficient field of a sheared view lies over the raw stack of the opened level, its image is
 			// the canvas of that level: the coefficients are looked up with the offset of each plane (shearLevel)

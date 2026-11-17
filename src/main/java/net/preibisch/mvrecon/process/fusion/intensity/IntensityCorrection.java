@@ -60,6 +60,15 @@ import org.janelia.saalfeldlab.n5.N5Writer;
 import static net.imglib2.util.Intervals.intersect;
 import static net.imglib2.util.Intervals.isEmpty;
 
+/**
+ * Matching the intensities of pairs of overlapping views, and the global solve for the coefficients of the views.
+ * <p>
+ * The {@code match...} methods use a view only where it is valid: where it has data (not in the zero padding of the
+ * image of a sheared view) and, if the {@code spimData} they are given is a {@code SpimData2}, inside the mask of the
+ * view (its stored mask and its box set, {@code SpimData2.getViewMasks()}). A voxel is matched only if the pixels it
+ * samples are valid in both views. The masks are taken from the dataset, nothing has to be handed over, and for a
+ * dataset without masks nothing changes.
+ */
 public class IntensityCorrection {
 
 	public static class SerializableRealInterval implements RealInterval, Serializable {

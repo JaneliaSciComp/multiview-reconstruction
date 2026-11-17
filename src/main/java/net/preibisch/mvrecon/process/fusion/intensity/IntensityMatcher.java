@@ -47,6 +47,7 @@ import net.imglib2.Localizable;
 import net.imglib2.Point;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
+import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealInterval;
 import net.imglib2.RealPoint;
 import net.imglib2.algorithm.blocks.BlockSupplier;
@@ -69,7 +70,6 @@ import net.imglib2.util.Pair;
 import net.imglib2.util.ValuePair;
 import net.preibisch.mvrecon.process.fusion.intensity.mpicbg.FlattenedMatches;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.overlap.ParallelepipedOverlap;
-import net.preibisch.mvrecon.process.validregion.ValidRegion;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -120,6 +120,8 @@ class IntensityMatcher {
 
 	/**
 	 * @param spimData
+	 * 		the dataset. If it is a {@code SpimData2}, the masks of its views count ({@code getViewMasks()}): a voxel
+	 * 		is matched only where both views are valid, i.e. where they have data and inside their masks
 	 * @param renderScale
 	 * 		at which scale to sample images. For example, {@code renderScale = 0.25} means using 4 x downsampled images.
 	 * @param coefficientsSize
@@ -408,7 +410,7 @@ class IntensityMatcher {
         final RandomAccessible<? extends RealType<?>> scaledTile2 = Cast.unchecked(scaleTile(t2, mipmapLevel2, renderScale));
 
         // Where the sampled voxels of the tiles are valid; null for a tile all of whose voxels are
-        // (a sheared tile is not valid in the padding of its image)
+        // (a sheared tile is not valid in the padding of its image, a tile with a mask only inside it)
         final RandomAccessible<UnsignedByteType> scaledValid1 = scaleValidRegion(t1, mipmapLevel1, renderScale);
         final RandomAccessible<UnsignedByteType> scaledValid2 = scaleValidRegion(t2, mipmapLevel2, renderScale);
 
@@ -557,9 +559,9 @@ class IntensityMatcher {
 	/**
 	 * Where an earlier view has bleached, on the render grid: 1 where the footprint of the view covers the voxel
 	 * (its grid box from {@code -0.5} to {@code max + 0.5}: the image of an ordinary view, the raw stack of a sheared
-	 * one, never the padding of its canvas), 0 elsewhere. With masked bleaching, the pixel of the view that is
-	 * closest to the voxel (the closest pixel of the raw stack, for a sheared view) has to be valid as well; without
-	 * masks that is the footprint again.
+	 * one, never the padding of its canvas), 0 elsewhere; the mask of the view does not count. With masked
+	 * bleaching, the pixel of the view that is closest to the voxel (the closest pixel of the raw stack, for a
+	 * sheared view) has to be valid in the mask of the view as well; without masks that is the footprint again.
 	 *
 	 * @param bleacher
 	 * 		the earlier view
@@ -580,6 +582,7 @@ class IntensityMatcher {
 		final Supplier<BiConsumer<Localizable, ? super UnsignedByteType>> supplier = () -> {
 			final RealPoint gridRealPos = new RealPoint(3);
 			final long[] pixel = new long[3];
+			final ValidPixels.OfBox.Lookup lookup = valid.lookup();
 			return (pos, value) -> {
 				scaleToUnit.apply(pos, gridRealPos);
 				for (int d = 0; d < 3; ++d) {
@@ -591,7 +594,7 @@ class IntensityMatcher {
 					// u in [0, 1) is the grid box from -0.5 to max + 0.5: the closest pixel
 					pixel[d] = Math.min(size[d] - 1, (long) Math.floor(u * size[d]));
 				}
-				value.set(valid.isValid(pixel[0], pixel[1], pixel[2]) ? 1 : 0);
+				value.set(lookup.isValid(pixel[0], pixel[1], pixel[2]) ? 1 : 0);
 			};
 		};
 		return new FunctionRandomAccessible<>(3, supplier, UnsignedByteType::new);
@@ -614,11 +617,11 @@ class IntensityMatcher {
 	 * 		the image is valid
 	 */
 	private static RandomAccessible<UnsignedByteType> scaleValidRegion(final TileInfo tile, final int mipmapLevel, final AffineTransform3D renderScale) {
-		final ValidRegion valid = tile.getValidRegion(mipmapLevel);
+		final RandomAccessibleInterval<UnsignedByteType> valid = tile.getValidMask(mipmapLevel);
 		if (valid == null)
 			return null;
 		final AffineTransform3D transform = mipmapToRenderCoordinates(tile, mipmapLevel, renderScale);
-		return RealViews.affine(valid.mask().view()
+		return RealViews.affine(valid.view()
 						.extend(zero()).interpolate(nearestNeighbor()),
 				transform);
 	}

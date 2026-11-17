@@ -27,11 +27,13 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.concurrent.Callable;
 
+import mpicbg.spim.data.generic.sequence.BasicViewDescription;
 import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Cursor;
 import net.imglib2.FinalInterval;
+import net.imglib2.Interval;
 import net.imglib2.IterableInterval;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
@@ -140,6 +142,11 @@ public class PSFExtraction< T extends RealType< T > & NativeType< T > >
 		this( img, locations, type, size, false );
 	}
 
+	/**
+	 * The PSF of a view of a dataset from its interest points. Only the points whose patch lies in the valid region
+	 * of the view are used ({@link #validLocations}): a view that is sheared or has a mask does not average the zero
+	 * padding of its image or masked pixels into its PSF. For any other view all points are used, as always.
+	 */
 	@SuppressWarnings({ "unchecked", "rawtypes" })
 	public PSFExtraction(
 			final SpimData2 data,
@@ -152,7 +159,9 @@ public class PSFExtraction< T extends RealType< T > & NativeType< T > >
 	{
 		this(
 				(RandomAccessibleInterval)data.getSequenceDescription().getImgLoader().getSetupImgLoader( viewId.getViewSetupId() ).getImage( viewId.getTimePointId() ),
-				usablePoints( data, viewId, getPoints( data, viewId, label, useCorresponding ), size ),
+				// a sheared view: no patch that leaves the image (usablePoints); any view: only patches in its valid region,
+				// i.e. not in padding and inside the mask of the view (validLocations)
+				validLocations( data, viewId, usablePoints( data, viewId, getPoints( data, viewId, label, useCorresponding ), size ), size ),
 				type,
 				size,
 				multithreaded );
@@ -288,6 +297,63 @@ public class PSFExtraction< T extends RealType< T > & NativeType< T > >
 		final double[] sb = pixelFrameShear( b );
 
 		return Math.abs( sa[ 0 ] - sb[ 0 ] ) < 1e-6 && Math.abs( sa[ 1 ] - sb[ 1 ] ) < 1e-6;
+	}
+
+	/**
+	 * The locations of a view around which a PSF may be cut out: those whose patch lies in the valid region of the
+	 * view ({@link ValidRegion}: where a sheared view has data, i.e. not in the zero padding of its image, and inside
+	 * the mask of the view, its stored mask and its box set, {@code SpimData2.getViewMasks()}). The patch of a
+	 * location are the pixels that the extraction interpolates for a PSF of the given size around it; what of a patch
+	 * lies beyond the image is not looked at (there the image is continued periodically, as it always was), and a
+	 * location whose patch lies beyond the image altogether is not used.
+	 *
+	 * @param data - the dataset
+	 * @param viewId - the view
+	 * @param locations - locations in the image of the view at full resolution (e.g. its interest points)
+	 * @param size - the size of the PSF that is extracted
+	 * @return the locations whose patch is valid, in their order; {@code locations} itself for a view all of whose
+	 * 		pixels are valid (it is not sheared and has no mask)
+	 */
+	public static Collection< RealLocalizable > validLocations(
+			final SpimData2 data,
+			final ViewId viewId,
+			final Collection< RealLocalizable > locations,
+			final long[] size )
+	{
+		final BasicViewDescription< ? > vd = data.getSequenceDescription().getViewDescriptions().get( viewId );
+
+		// the image at full resolution (pyramid level 0, not downsampled); nothing is read
+		final RandomAccessibleInterval< ? > image = data.getSequenceDescription().getImgLoader().getSetupImgLoader( viewId.getViewSetupId() ).getImage( viewId.getTimePointId() );
+		final ValidRegion valid = ValidRegion.of( vd, new DownsampleTools.Opened( image, null, 0, new double[] { 1, 1, 1 }, image.dimensionsAsLongArray(), new int[ image.numDimensions() ] ), data.getViewMasks() );
+
+		if ( valid.isEverything() )
+			return locations;
+
+		final int n = image.numDimensions();
+		final ArrayList< RealLocalizable > inside = new ArrayList<>();
+		final long[] min = new long[ n ];
+		final long[] max = new long[ n ];
+
+		for ( final RealLocalizable location : locations )
+		{
+			// PSF pixel i is interpolated at location + i - size / 2 (extractPSFLocal)
+			for ( int d = 0; d < n; ++d )
+			{
+				final double first = location.getDoublePosition( d ) - size[ d ] / 2;
+
+				min[ d ] = ( long ) Math.floor( first );
+				max[ d ] = ( long ) Math.ceil( first + size[ d ] - 1 );
+			}
+
+			final Interval patch = Intervals.intersect( new FinalInterval( min, max ), image );
+
+			if ( !Intervals.isEmpty( patch ) && valid.exactValidity( patch ) == Validity.ALL_VALID )
+				inside.add( location );
+		}
+
+		IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): " + inside.size() + " of these locations are used: their patches lie in the valid region of the view (" + ValidRegion.describe( vd, data.getViewMasks() ) + ")" );
+
+		return inside;
 	}
 
 	public boolean hadDetections() { return hadDetections; }

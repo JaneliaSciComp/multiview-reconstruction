@@ -35,6 +35,7 @@ import net.imglib2.RealInterval;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.util.Intervals;
 import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.overlap.ParallelepipedOverlap;
 
 /**
@@ -52,8 +53,14 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * <b>Masked bleaching</b> (an option of the intensity correction, stored with the coefficients:
  * {@link Coefficients#maskedBleaching()}): an earlier view has bleached a voxel only where, in addition, the earlier
  * view is valid: the pixel of the earlier view that is closest to the voxel (the closest pixel of its raw stack, for a
- * sheared view) is looked up in its valid region at full resolution. For views without masks that is the footprint
- * again, so the option changes nothing for them.
+ * sheared view) is looked up in its valid region at full resolution, i.e. in the mask of the earlier view (its stored
+ * mask and its box set, {@code SpimData2.getViewMasks()}). A masked pixel of an earlier view has then not bleached
+ * anything. For views without masks that is the footprint again, so the option changes nothing for them.
+ * <p>
+ * <b>Where the masks come from.</b> The methods that are given the dataset take its masks; the fusion, which holds
+ * registrations and view descriptions only, hands them over ({@link #of(ViewId, AffineTransform3D, double, boolean,
+ * java.util.Collection, java.util.Map, java.util.Map, ViewMasks)}). Without masks (a dataset that has none, or the
+ * methods that are not given any) masked bleaching counts the footprints.
  */
 public final class Bleaching {
 
@@ -120,7 +127,8 @@ public final class Bleaching {
 	 *            canvas of that level)
 	 * @param maskedBleaching
 	 *            whether an earlier view has bleached a voxel only where the earlier view is valid, see the description
-	 *            of the class ({@link Coefficients#maskedBleaching()} of the coefficients that are applied)
+	 *            of the class ({@link Coefficients#maskedBleaching()} of the coefficients that are applied); the masks
+	 *            are those of {@code spimData}, if it is a {@code SpimData2}
 	 * @return the bleaching of {@code view}, or null if {@code bleachFactor} is 0 or no earlier view overlaps it
 	 */
 	public static Bleaching of(final AbstractSpimData<?> spimData, final ViewId view, final AffineTransform3D imageToGlobal,
@@ -128,6 +136,7 @@ public final class Bleaching {
 		if (bleachFactor == 0)
 			return null;
 
+		final ViewMasks masks = maskedBleaching ? ValidPixels.masksOf(spimData) : null;
 		final java.util.Map<ViewId, ? extends BasicViewDescription<?>> viewDescriptions = spimData.getSequenceDescription().getViewDescriptions();
 		final Footprint footprint = new Footprint(viewDescriptions.get(view), model(spimData, view));
 		final List<AffineTransform3D> toEarlier = new ArrayList<>();
@@ -141,7 +150,7 @@ public final class Bleaching {
 				continue;
 			toEarlier.add(earlier.fromImage(imageToGlobal));
 			earlierDimensions.add(earlier.extent.size());
-			valid.add(maskedBleaching ? ValidPixels.ofBox(vd, earlier.extent) : null);
+			valid.add(maskedBleaching ? ValidPixels.ofBox(vd, earlier.extent, masks) : null);
 		}
 		return toEarlier.isEmpty() ? null : new Bleaching(bleachFactor, toEarlier, earlierDimensions, valid);
 	}
@@ -180,6 +189,10 @@ public final class Bleaching {
 	 * descriptions a fusion holds: the earlier views are those of {@code views} (the views being fused; an earlier
 	 * view that is not among them is not counted). The footprint of a view is taken from its view setup
 	 * ({@link ViewExtent}): its image, the raw stack of a sheared view.
+	 * <p>
+	 * This method knows no masks: with {@code maskedBleaching} it counts the footprints, as for a dataset without
+	 * masks. A fusion of a dataset that has masks uses {@link #of(ViewId, AffineTransform3D, double, boolean,
+	 * java.util.Collection, java.util.Map, java.util.Map, ViewMasks)}.
 	 *
 	 * @param imageToGlobal
 	 *            image coordinates of {@code view} (of the image the coefficients are applied to) to the coordinates the
@@ -197,6 +210,36 @@ public final class Bleaching {
 			final java.util.Collection<? extends ViewId> views,
 			final java.util.Map<ViewId, ? extends AffineTransform3D> registrations,
 			final java.util.Map<ViewId, ? extends BasicViewDescription<?>> viewDescriptions) {
+		return of(view, imageToGlobal, bleachFactor, maskedBleaching, views, registrations, viewDescriptions, null);
+	}
+
+	/**
+	 * As {@link #of(AbstractSpimData, ViewId, AffineTransform3D, double, boolean)}, from the registrations, the view
+	 * descriptions and the masks a fusion holds: the earlier views are those of {@code views} (the views being fused;
+	 * an earlier view that is not among them is not counted). The footprint of a view is taken from its view setup
+	 * ({@link ViewExtent}): its image, the raw stack of a sheared view.
+	 *
+	 * @param imageToGlobal
+	 *            image coordinates of {@code view} (of the image the coefficients are applied to) to the coordinates the
+	 *            {@code registrations} map to
+	 * @param maskedBleaching
+	 *            whether an earlier view has bleached a voxel only where the earlier view is valid, see the description
+	 *            of the class ({@link Coefficients#maskedBleaching()} of the coefficients that are applied)
+	 * @param registrations
+	 *            full-resolution pixels of each view to the coordinates of the fusion
+	 * @param viewDescriptions
+	 *            the descriptions of (at least) the views
+	 * @param masks
+	 *            the masks of the dataset ({@code SpimData2.getViewMasks()}), which count with {@code maskedBleaching}
+	 *            only; null for a dataset without masks
+	 * @return the bleaching of {@code view}, or null if {@code bleachFactor} is 0 or no earlier view overlaps it
+	 */
+	public static Bleaching of(final ViewId view, final AffineTransform3D imageToGlobal, final double bleachFactor,
+			final boolean maskedBleaching,
+			final java.util.Collection<? extends ViewId> views,
+			final java.util.Map<ViewId, ? extends AffineTransform3D> registrations,
+			final java.util.Map<ViewId, ? extends BasicViewDescription<?>> viewDescriptions,
+			final ViewMasks masks) {
 		if (bleachFactor == 0)
 			return null;
 
@@ -213,7 +256,7 @@ public final class Bleaching {
 				continue;
 			toEarlier.add(earlier.fromImage(imageToGlobal));
 			earlierDimensions.add(earlier.extent.size());
-			valid.add(maskedBleaching ? ValidPixels.ofBox(vd, earlier.extent) : null);
+			valid.add(maskedBleaching ? ValidPixels.ofBox(vd, earlier.extent, masks) : null);
 		}
 		return toEarlier.isEmpty() ? null : new Bleaching(bleachFactor, toEarlier, earlierDimensions, valid);
 	}
@@ -319,13 +362,16 @@ public final class Bleaching {
 					++count[i];
 			} else {
 				// inside the footprint: the pixel of the earlier view that is closest to the voxel has to be valid
+				if (from >= to)
+					continue;
+				final ValidPixels.OfBox.Lookup lookup = v.lookup();
 				final long[] pixel = new long[3];
 				for (int i = from; i < to; ++i) {
 					for (int d = 0; d < 3; ++d) {
 						final double q = t.get(d, 0) * (start[0] + i) + t.get(d, 1) * start[1] + t.get(d, 2) * start[2] + t.get(d, 3);
 						pixel[d] = Math.min(size[j][d] - 1, Math.max(0, Math.round(q)));
 					}
-					if (v.isValid(pixel[0], pixel[1], pixel[2]))
+					if (lookup.isValid(pixel[0], pixel[1], pixel[2]))
 						++count[i];
 				}
 			}

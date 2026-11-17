@@ -53,6 +53,7 @@ import net.imglib2.util.Cast;
 import net.imglib2.util.Pair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.process.fusion.intensity.mpicbg.ScaleModel1D;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 import net.preibisch.mvrecon.process.validregion.ValidRegion;
@@ -69,6 +70,14 @@ import net.preibisch.mvrecon.process.validregion.ValidRegion;
  * as it lies in the world: its coefficient regions lie over the raw stack, which views overlap is decided by the
  * footprints ({@link #footprints}, exactly: {@link #overlappingPairs(List, Map, Map)}), and an earlier view has
  * bleached where its footprint is ({@link Bleaching}; {@link Parameters#maskedBleaching}).
+ * <p>
+ * <b>Masks.</b> A view that has a mask (a stored mask, a box set or both: {@code SpimData2.getViewMasks()}) is valid
+ * only inside it: a voxel is matched only where both views are valid, and thresholds, backgrounds and medians are
+ * those of the valid pixels (at a coarser resolution level a pixel is valid if every pixel that was averaged into it
+ * is). The masks are taken from the dataset that is passed in, wherever it is a {@code SpimData2}; nothing has to be
+ * handed over, and for a dataset without masks nothing changes. Masks do not change which views are paired, where the
+ * coefficient regions lie or how coefficients are applied, and by default not which voxels an earlier view has
+ * bleached either (its footprint; with {@link Parameters#maskedBleaching} only where it is valid).
  */
 public class IntensityCorrectionPipeline
 {
@@ -313,7 +322,8 @@ public class IntensityCorrectionPipeline
 	 * <p>
 	 * The image loader does not know which pixels of a view are valid; use {@link #viewLevels(AbstractSpimData, ViewId,
 	 * Parameters)} where the dataset is at hand. Here a sheared view is read from the loader of its raw stacks (the
-	 * same values without the zero padding of its image).
+	 * same values without the zero padding of its image), and the mask of a view is not known: all pixels of a view
+	 * with a mask are used, as for a dataset without masks.
 	 *
 	 * @return { threshold, background, median of the foreground }
 	 */
@@ -332,8 +342,9 @@ public class IntensityCorrectionPipeline
 
 	/**
 	 * Threshold (LI / OTSU, 1 if the view is constant at this scale), background level (a low percentile) and
-	 * foreground median of one view, all from the valid pixels ({@link AutoThreshold#valuesForHistogram}) of the same
-	 * stored resolution level, at most {@code 1 / renderScale} downsampled.
+	 * foreground median of one view, all from the valid pixels ({@link AutoThreshold#valuesForHistogram}: where the
+	 * view has data and inside its mask, if {@code data} is a {@code SpimData2} with masks) of the same stored
+	 * resolution level, at most {@code 1 / renderScale} downsampled.
 	 *
 	 * @return { threshold, background, median of the foreground }
 	 */
@@ -357,7 +368,8 @@ public class IntensityCorrectionPipeline
 	}
 
 	/**
-	 * Matches one pair of overlapping views, only where both are foreground.
+	 * Matches one pair of overlapping views, only where both are foreground and both are valid (they have data there
+	 * and, if {@code data} is a {@code SpimData2} with masks, their masks call the sampled pixels valid).
 	 *
 	 * @param thresholds per-view thresholds (LI / OTSU), null for the fixed {@link Parameters#minIntensity}
 	 * @param bleachers see {@link #bleachers}
@@ -461,6 +473,12 @@ public class IntensityCorrectionPipeline
 	{
 		p.validate();
 		IOFunctions.println( new Date() + ": Intensity correction: " + p );
+
+		final ViewMasks masks = ValidPixels.masksOf( data );
+		final long numMasked = masks == null ? 0 : views.stream().filter( masks::hasMask ).count();
+		if ( numMasked > 0 )
+			IOFunctions.println( new Date() + ": " + numMasked + " of " + views.size() + " views have a mask: only the pixels inside it are matched and used for thresholds"
+					+ ( p.bleachFactor > 0 ? p.maskedBleaching ? ", and they bleach later views only there (masked bleaching)." : "; they bleach later views wherever their footprint is." : "." ) );
 
 		// which views overlap: their footprints (for a sheared view its raw stack, not its padded image), exactly
 		final Map< ViewId, RealInterval > bounds = bounds( data, views );

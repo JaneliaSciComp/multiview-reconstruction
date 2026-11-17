@@ -35,8 +35,10 @@ import net.imglib2.Dimensions;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.RealType;
+import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.util.Cast;
 import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
@@ -120,17 +122,23 @@ class TileInfo {
 	private final BasicViewDescription<?> viewDescription;
 
 	/**
+	 * the masks of the dataset (a view that has a mask is valid only inside it), or null for a dataset without masks
+	 */
+	private final ViewMasks masks;
+
+	/**
 	 * Create a TileInfo for the given ViewId
 	 *
 	 * @param coefficientsSize
 	 * 		dimensions of the coefficients field
 	 * @param spimData
-	 * 		spimdata that provides images and registration
+	 * 		spimdata that provides images and registration, and, if it is a {@code SpimData2}, the masks of the views
 	 * @param view
 	 * 		ViewId that the new TileInfo represents
 	 */
 	TileInfo(final int[] coefficientsSize, final AbstractSpimData<?> spimData, final ViewId view) {
 		this.numCoeffs = coefficientsSize;
+		this.masks = ValidPixels.masksOf(spimData);
 
 		final BasicImgLoader imgLoader = spimData.getSequenceDescription().getImgLoader();
 		final BasicSetupImgLoader<?> sil = imgLoader.getSetupImgLoader(view.getViewSetupId());
@@ -249,7 +257,8 @@ class TileInfo {
 
 	/**
 	 * The valid region of the image of a resolution level: where its pixels may be used ({@link ValidRegion}; for a
-	 * sheared view the pixels of the canvas that hold data).
+	 * sheared view the pixels of the canvas that hold data; for a view with a mask, in addition, the pixels its mask
+	 * calls valid, at a coarser level those that average no pixel the mask calls invalid).
 	 *
 	 * @param mipmapLevel
 	 * 		resolution level of the image
@@ -259,15 +268,30 @@ class TileInfo {
 	 */
 	ValidRegion getValidRegion(final int mipmapLevel) {
 		return ValidPixels.of(viewDescription, getImage(mipmapLevel), mipmapLevel,
-				getMipmapResolutions()[mipmapLevel], getMipmapTransforms()[mipmapLevel]);
+				getMipmapResolutions()[mipmapLevel], getMipmapTransforms()[mipmapLevel], masks);
 	}
 
 	/**
-	 * @return where the pixels of the view may be used, asked per pixel of the grid box at full resolution; or
-	 * 		{@code null} if every pixel of the grid box is valid
+	 * {@link #getValidRegion(int) The valid region of the image of a resolution level} as an image, for lookups voxel
+	 * by voxel (the valid region of a view with a mask is rendered in cells for that, {@link ValidPixels#image}).
+	 *
+	 * @param mipmapLevel
+	 * 		resolution level of the image
+	 *
+	 * @return 0 where a pixel of {@link #getImage(int) the image of the level} is not valid and another value where it
+	 * 		is, or {@code null} if every pixel is valid
+	 */
+	RandomAccessibleInterval<UnsignedByteType> getValidMask(final int mipmapLevel) {
+		final ValidRegion valid = getValidRegion(mipmapLevel);
+		return valid == null ? null : ValidPixels.image(valid, ValidPixels.hasMask(viewDescription, masks));
+	}
+
+	/**
+	 * @return where the pixels of the view may be used (its mask), asked per pixel of the grid box at full resolution;
+	 * 		or {@code null} if every pixel of the grid box is valid
 	 */
 	ValidPixels.OfBox getValidPixels() {
-		return ValidPixels.ofBox(viewDescription, extent);
+		return ValidPixels.ofBox(viewDescription, extent, masks);
 	}
 
 	/**

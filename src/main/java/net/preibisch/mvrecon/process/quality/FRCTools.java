@@ -240,6 +240,15 @@ public class FRCTools
 
 	public static FRCRealRandomAccessible< FloatType > distributeGridFRC( final RandomAccessibleInterval< FloatType > input, final double overlapTolerance, final int distanceZ, final int fhtSqSize, final boolean relative, final int zMinDist, final ExecutorService service )
 	{
+		return new FRCRealRandomAccessible<>( input, distributeGridLocations( input, overlapTolerance, distanceZ, fhtSqSize, zMinDist ), fhtSqSize, relative, service );
+	}
+
+	/**
+	 * @return the locations at which {@link #distributeGridFRC} measures the quality of an image: squares distributed
+	 * 		over xy, in every {@code distanceZ}-th plane from {@code zMinDist} on
+	 */
+	public static ArrayList< Point > distributeGridLocations( final Interval input, final double overlapTolerance, final int distanceZ, final int fhtSqSize, final int zMinDist )
+	{
 		final ArrayList< Point > locations = new ArrayList<>();
 
 		final ArrayList< Pair< Long, Long > > xyPositions = distributeSquaresXY( input, fhtSqSize, overlapTolerance );
@@ -249,7 +258,42 @@ public class FRCTools
 			for ( final Pair< Long, Long > xy : xyPositions )
 				locations.add( new Point( xy.getA(), xy.getB(), z ) );
 
-		return new FRCRealRandomAccessible<>( input, locations, fhtSqSize, relative, service );
+		return locations;
+	}
+
+	/**
+	 * The quality of a view of a dataset, as {@link #computeFRC(ViewId, BasicImgLoader, int, int, boolean)} computes
+	 * it, but measured only where the view is valid: at the locations of the grid at which every pixel that the
+	 * measurement reads holds data of the view (not the zero padding of the image of a sheared view) and lies inside
+	 * the mask of the view (its stored mask and its box set), see {@link FRCRealRandomAccessible#measurable}. The
+	 * quality image has, at every pixel, the value of the nearest location that was measured (0 everywhere if none
+	 * could be). For a view that is not sheared and has no mask the result is the one of the method without the
+	 * dataset.
+	 *
+	 * @param spimData - the dataset (the image loader, the shear of the view setup, the masks)
+	 * @param viewId - the view
+	 * @param zStepSize - the distance in z between two measured planes
+	 * @param fftSize - the size of the squares the Fourier ring correlation is computed on
+	 * @param relative - whether the relative quality is measured
+	 * @return the quality of the view
+	 */
+	public static FRCRealRandomAccessible< FloatType > computeFRC(
+			final net.preibisch.mvrecon.fiji.spimdata.SpimData2 spimData,
+			final ViewId viewId,
+			final int zStepSize,
+			final int fftSize,
+			final boolean relative )
+	{
+		IOFunctions.println( new Date( System.currentTimeMillis() ) + ": Loading view " +  Group.pvid( viewId ) + " ..." );
+
+		final RandomAccessibleInterval input = spimData.getSequenceDescription().getImgLoader().getSetupImgLoader( viewId.getViewSetupId() ).getImage( viewId.getTimePointId() );
+
+		IOFunctions.println( new Date( System.currentTimeMillis() ) + ": Computing FRC for " +  Group.pvid( viewId ) + " ..." );
+
+		// the grid of the method without the dataset, of which only the locations in the valid region are measured
+		final ArrayList< Point > locations = distributeGridLocations( input, 0.1, zStepSize, fftSize, FRCRealRandomAccessible.relativeFRCDist );
+
+		return new FRCRealRandomAccessible< FloatType >( input, FRCRealRandomAccessible.measurable( spimData, viewId, input, locations, fftSize, relative ), fftSize, relative, null );
 	}
 
 	public static ArrayList< Pair< Long, Long > > fixedGridXY( final Interval interval, final long distance )

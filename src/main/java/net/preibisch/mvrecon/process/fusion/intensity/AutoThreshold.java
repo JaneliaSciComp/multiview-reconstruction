@@ -101,10 +101,12 @@ public class AutoThreshold
 	/**
 	 * The values of the valid pixels of a view, for its histogram: the pixels of the resolution level that
 	 * {@link #openForHistogram} opens, of which only those are listed where the view is valid ({@code ValidRegion}).
-	 * The image of a sheared (stage-scanned) view is padded with zeros, which are not data and are left out; for a
-	 * view all of whose pixels are valid these are the pixels of the image {@link #openForHistogram} returns.
+	 * The image of a sheared (stage-scanned) view is padded with zeros, which are not data and are left out; so are
+	 * the pixels that the mask of a view (its stored mask and its box set, {@code SpimData2.getViewMasks()}) calls
+	 * invalid, and the pixels of a coarser level that average such a pixel. For a view all of whose pixels are valid
+	 * these are the pixels of the image {@link #openForHistogram} returns.
 	 *
-	 * @param data the dataset (image loader, view setups)
+	 * @param data the dataset (image loader, view setups; its masks, if it is a {@code SpimData2})
 	 * @param viewId the view
 	 * @param maxDownsampling the coarsest downsampling to read
 	 * @return the values, in no particular order
@@ -140,7 +142,7 @@ public class AutoThreshold
 			img = Cast.unchecked( imgLoader.getSetupImgLoader( viewId.getViewSetupId() ).getImage( viewId.getTimePointId() ) );
 		}
 
-		return ValidPixels.values( img, ValidPixels.of( vd, img, level, factors, levelTransform ) );
+		return ValidPixels.values( img, ValidPixels.of( vd, img, level, factors, levelTransform, ValidPixels.masksOf( data ) ) );
 	}
 
 	/**
