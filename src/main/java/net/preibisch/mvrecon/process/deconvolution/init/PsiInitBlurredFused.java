@@ -25,10 +25,14 @@ package net.preibisch.mvrecon.process.deconvolution.init;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Vector;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import ij.IJ;
 import net.imglib2.util.Util;
-import net.imglib2.FinalInterval;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.gauss3.Gauss3;
 import net.imglib2.exception.IncompatibleTypeException;
@@ -37,11 +41,16 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.RealSum;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.ImgLib2Temp.Triple;
 import net.preibisch.mvrecon.process.deconvolution.DeconView;
-import net.preibisch.mvrecon.process.deconvolution.util.FusedNonZeroRandomAccess;
-import net.preibisch.mvrecon.process.deconvolution.util.FusedNonZeroRandomAccessibleInterval;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.fusion.ImagePortion;
 
+/**
+ * Initializes the deconvolved image with the blurred fusion of the views: every pixel is the average of the
+ * views that have data there (an intensity above 0), weighted with the weights of the deconvolution
+ * ({@link PsiInitBlurredFusedThread}), then the image is blurred with a Gaussian.
+ */
 public class PsiInitBlurredFused implements PsiInit
 {
 	final double sigma;
@@ -71,25 +80,50 @@ public class PsiInitBlurredFused implements PsiInit
 			weights.add( view.getWeight() );
 		}
 
-		IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): Setting virtually fused image" );
-
-		final FusedNonZeroRandomAccessibleInterval fused = new FusedNonZeroRandomAccessibleInterval( new FinalInterval( psi ), images, weights );
-
 		IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): Fusing estimate of deconvolved image ..." );
 
-		FusionTools.copyImg( fused, psi, service, true );
+		// split up into many parts for multithreading
+		final Vector< ImagePortion > portions = FusionTools.divideIntoPortions( psi.size() );
+		final ArrayList< Callable< Triple< RealSum, Long, float[] > > > tasks = new ArrayList<>();
+		final AtomicInteger progress = new AtomicInteger( 0 );
+
+		for ( final ImagePortion portion : portions )
+		{
+			final PsiInitBlurredFusedThread task = new PsiInitBlurredFusedThread( portion, psi, images, weights );
+
+			tasks.add( () ->
+			{
+				final Triple< RealSum, Long, float[] > result = task.call();
+				IJ.showProgress( (double)progress.incrementAndGet() / portions.size() );
+				return result;
+			} );
+		}
+
+		IJ.showProgress( 0.01 );
 
 		final RealSum s = new RealSum();
 		long count = 0;
 		this.max = new float[ views.size() ];
 
-		for ( final FusedNonZeroRandomAccess ra : fused.getAllAccesses() )
+		try
 		{
-			for ( int i = 0; i < max.length; ++i )
-				max[ i ] = Math.max( max[ i ], ra.getMax()[ i ] );
+			// invokeAll() returns when all tasks are complete
+			for ( final Future< Triple< RealSum, Long, float[] > > future : service.invokeAll( tasks ) )
+			{
+				final Triple< RealSum, Long, float[] > result = future.get();
 
-			s.add( ra.getRealSum().getSum() );
-			count += ra.numContributingPixels();
+				for ( int i = 0; i < max.length; ++i )
+					max[ i ] = Math.max( max[ i ], result.getC()[ i ] );
+
+				s.add( result.getA().getSum() );
+				count += result.getB().longValue();
+			}
+		}
+		catch ( final Exception e )
+		{
+			IOFunctions.println( "Failed to fuse estimate of deconvolved image: " + e );
+			e.printStackTrace();
+			return false;
 		}
 
 		if ( count == 0 )

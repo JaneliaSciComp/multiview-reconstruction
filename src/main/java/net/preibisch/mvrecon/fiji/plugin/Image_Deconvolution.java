@@ -169,17 +169,16 @@ public class Image_Deconvolution implements PlugIn
 				fusion.copyImages( decon.getCopyFactory() );
 			}
 
+			// the deconvolution uses the normalized weights; the unnormalized ones they are computed from are
+			// computed in blocks that are kept while memory allows
 			if ( decon.getWeightCacheType() == ImgDataType.CACHED )
 			{
 				IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): Caching weight images ... " );
-				fusion.cacheUnnormalizedWeights();
 				fusion.cacheNormalizedWeights();
 			}
 			if ( decon.getWeightCacheType() == ImgDataType.PRECOMPUTED )
 			{
 				IOFunctions.println( "(" + new Date(System.currentTimeMillis()) + "): Precomputing weight images ... " );
-				// we cache the unnormalized ones so the copying is efficient
-				fusion.cacheUnnormalizedWeights();
 				fusion.copyNormalizedWeights( decon.getCopyFactory() );
 			}
 

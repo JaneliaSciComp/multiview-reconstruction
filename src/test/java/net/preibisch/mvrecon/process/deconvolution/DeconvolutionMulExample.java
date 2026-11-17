@@ -35,8 +35,8 @@ import ij.ImagePlus;
 import mpicbg.spim.data.SpimDataException;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
-import net.imglib2.FinalInterval;
-import net.imglib2.RandomAccessibleInterval;
+import net.imglib2.algorithm.blocks.BlockSupplier;
+import net.imglib2.blocks.PrimitiveBlocks;
 import net.imglib2.img.Img;
 import net.imglib2.img.ImgFactory;
 import net.imglib2.img.array.ArrayImg;
@@ -61,9 +61,7 @@ import net.preibisch.mvrecon.process.deconvolution.util.ProcessInputImages;
 import net.preibisch.mvrecon.process.export.DisplayImage;
 import net.preibisch.mvrecon.process.export.Save3dTIFF;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
-import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.weightcombination.CombineWeightsRandomAccessibleInterval;
-import net.preibisch.mvrecon.process.fusion.transformed.weightcombination.CombineWeightsRandomAccessibleInterval.CombineType;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 import net.preibisch.mvrecon.process.psf.PSFCombination;
 import util.URITools;
@@ -264,7 +262,7 @@ public class DeconvolutionMulExample
 	{
 		int i = 0;
 
-		final ArrayList< RandomAccessibleInterval< FloatType > > allWeightsNormed = new ArrayList<>();
+		final ArrayList< BlockSupplier< FloatType > > allWeightsNormed = new ArrayList<>();
 
 		for ( final Group< V > group : fusion.getGroups() )
 		{
@@ -276,36 +274,17 @@ public class DeconvolutionMulExample
 			FusionTools.getImagePlusInstance( fusion.getUnnormalizedWeights().get( group ), true, "g=" + i + " weightsRawDecon", 0, 2, DisplayImage.service ).show();
 			FusionTools.getImagePlusInstance( fusion.getNormalizedWeights().get( group ), true, "g=" + i + " weightsNormDecon", 0, 2, DisplayImage.service ).show();
 
-			allWeightsNormed.add( fusion.getNormalizedWeights().get( group ) );
-
-			// might not work if caching/copying is done before calling this method
-			if ( FusedRandomAccessibleInterval.class.isInstance( fusion.getImages().get( group ) ) )
-			{
-				final long[] dim = new long[ fusion.getDownsampledBoundingBox().numDimensions() ];
-				fusion.getDownsampledBoundingBox().dimensions( dim );
-	
-				FusionTools.getImagePlusInstance(
-						new CombineWeightsRandomAccessibleInterval(
-								new FinalInterval( dim ),
-								((FusedRandomAccessibleInterval)fusion.getImages().get( group )).getWeights(),
-								CombineType.SUM ),
-						true,
-						"g=" + i + " weightsFusion",
-						0, 1, DisplayImage.service ).show();
-			}
+			allWeightsNormed.add( BlockSupplier.of( fusion.getNormalizedWeights().get( group ), PrimitiveBlocks.OnFallback.ACCEPT ) );
 
 			++i;
 		}
 
 		// display the sum of all normed weights
-		final long[] dim = new long[ fusion.getDownsampledBoundingBox().numDimensions() ];
-		fusion.getDownsampledBoundingBox().dimensions( dim );
-
 		FusionTools.getImagePlusInstance(
-				new CombineWeightsRandomAccessibleInterval(
-						new FinalInterval( dim ),
-						allWeightsNormed,
-						CombineType.SUM ),
+				BlkViews.cached(
+						BlkViews.sum( allWeightsNormed, null ),
+						FusionTools.getFusedZeroMinInterval( fusion.getDownsampledBoundingBox() ),
+						MultiViewDeconvolution.cellDim ),
 				true,
 				"sum of all normed weights",
 				0, 1, DisplayImage.service ).show();

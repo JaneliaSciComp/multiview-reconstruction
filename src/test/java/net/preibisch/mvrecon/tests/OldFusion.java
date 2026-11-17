@@ -34,8 +34,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import mpicbg.spim.data.generic.sequence.BasicViewDescription;
+import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.registration.ViewTransformAffine;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Cursor;
@@ -43,26 +45,36 @@ import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.blocks.BlockSupplier;
+import net.imglib2.img.Img;
+import net.imglib2.img.array.ArrayImgFactory;
+import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
 import net.imglib2.view.Views;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.process.deconvolution.MultiViewDeconvolution;
+import net.preibisch.mvrecon.process.deconvolution.util.ProcessInputImages;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
+import net.preibisch.mvrecon.process.fusion.intensity.Coefficients;
+import net.preibisch.mvrecon.process.fusion.intensity.IntensityCorrection;
 import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
 import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval;
 import net.preibisch.mvrecon.process.fusion.transformed.FusedRandomAccessibleInterval.Fusion;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformView;
+import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformWeight;
+import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
 /**
  * The reference of the comparisons of the block-based fusion with the old virtual fusion ({@link TestBlkViews},
- * {@link TestFusionPorts}): the old fused image re-created from the old building blocks that stay
- * ({@link TransformView}, {@link TransformWeight}, {@link FusedRandomAccessibleInterval}), without
- * {@code FusionTools.fuseVirtual}, and the measures two images are compared by.
+ * {@link TestFusionPorts}, {@link TestDeconvolutionInputs}): the old fused image and the old input of the
+ * deconvolution re-created from the old building blocks that stay ({@link TransformView}, {@link TransformWeight},
+ * {@link FusedRandomAccessibleInterval}), without {@code FusionTools.fuseVirtual}, and the measures two images are
+ * compared by.
  */
 public class OldFusion
 {
@@ -163,6 +175,164 @@ public class OldFusion
 		}
 
 		return new FusedRandomAccessibleInterval( new FinalInterval( bb.dimensionsAsLongArray() ), Fusion.AVG, images, weights );
+	}
+
+	/** A view of a virtual view of the deconvolution: what the weights and the bounds of its data are computed from. */
+	public static class DeconvolutionView
+	{
+		/** the interval of the image as it was opened */
+		public Interval image;
+
+		/** from the pixels of the opened image to the (downsampled) global coordinates, the bounding box is in them */
+		public AffineTransform3D model;
+
+		/** blending of the fused image and of the deconvolution weight, in pixels of the opened image */
+		public float[] rangeFusion, borderFusion, rangeDecon, borderDecon;
+	}
+
+	/**
+	 * The input of the multi-view deconvolution as the old virtual fusion built it, copied into memory. All
+	 * images have the size of the (downsampled) bounding box and start at 0.
+	 */
+	public static class DeconvolutionInputs< V extends ViewId >
+	{
+		/** the bounding box of the images in (downsampled) global coordinates */
+		public Interval boundingBox;
+
+		/** the virtual views, in the order of the lists */
+		public final List< Group< V > > groups = new ArrayList<>();
+
+		/** per virtual view: the fused image of its views, their summed weights and the weight normalized over the virtual views */
+		public final List< Img< FloatType > > images = new ArrayList<>(), weights = new ArrayList<>(), normalizedWeights = new ArrayList<>();
+
+		/** per virtual view: its views */
+		public final List< List< DeconvolutionView > > views = new ArrayList<>();
+
+		/** the (downsampled) registration of every view, which the PSFs are transformed with */
+		public final Map< V, AffineTransform3D > models = new HashMap<>();
+	}
+
+	/**
+	 * What {@code ProcessInputImages.fuseGroups} and {@code normalizeWeights} did before they were ported to the
+	 * block-based fusion (their code), per virtual view (a group of views):
+	 * <ul>
+	 * <li>the image: every view transformed with linear interpolation, at least 1 inside and exactly 0 outside
+	 * ({@code TransformView}), averaged with the blending of the fusion as weights
+	 * ({@code FusedRandomAccessibleInterval}); it is 0 where no view of the group has a weight;</li>
+	 * <li>the weight: the sum over the views of the blending of the deconvolution, whose border can be negative
+	 * (it was {@code CombineWeightsRandomAccessibleInterval} with {@code CombineType.SUM}: added up in double,
+	 * stored as float);</li>
+	 * <li>the normalized weight ({@code NormalizingRandomAccessibleInterval}, which did not change).</li>
+	 * </ul>
+	 * Both blendings are adjusted to the scaling of each view ({@code FusionTools.adjustBlending}).
+	 *
+	 * @param downsampling - {@code Double.NaN} for none
+	 * @param blendingBorderDecon - the border of the weights of the deconvolution, already divided by the downsampling
+	 * @param osemspeedup - of the normalized weights, 1 for none
+	 * @param intensityAdjustments - the intensity adjustments of the views, or null
+	 */
+	@SuppressWarnings( { "rawtypes", "unchecked" } )
+	public static < V extends ViewId > DeconvolutionInputs< V > deconvolutionInputs(
+			final AbstractSpimData< ? > spimData,
+			final List< Group< V > > groups,
+			final Interval boundingBox,
+			final double downsampling,
+			final float blendingRangeFusion,
+			final float blendingBorderFusion,
+			final float blendingRangeDecon,
+			final float blendingBorderDecon,
+			final double osemspeedup,
+			final Map< ? extends ViewId, Coefficients > intensityAdjustments )
+	{
+		final DeconvolutionInputs< V > inputs = new DeconvolutionInputs<>();
+
+		final Interval bb = Double.isNaN( downsampling ) ? boundingBox : TransformVirtual.scaleBoundingBox( boundingBox, 1.0 / downsampling );
+		final FinalInterval zeroMin = new FinalInterval( bb.dimensionsAsLongArray() );
+
+		inputs.boundingBox = bb;
+
+		final HashMap< Group< V >, RandomAccessibleInterval< FloatType > > unnormalizedWeights = new HashMap<>();
+
+		for ( final Group< V > group : groups )
+		{
+			final ArrayList< RandomAccessibleInterval< FloatType > > images = new ArrayList<>();
+			final ArrayList< RandomAccessibleInterval< FloatType > > weightsFusion = new ArrayList<>();
+			final ArrayList< RandomAccessibleInterval< FloatType > > weightsDecon = new ArrayList<>();
+			final List< DeconvolutionView > views = new ArrayList<>();
+
+			for ( final V viewId : group.getViews() )
+			{
+				final BasicImgLoader imgloader = spimData.getSequenceDescription().getImgLoader();
+				final ViewRegistration vr = spimData.getViewRegistrations().getViewRegistration( viewId );
+				vr.updateModel();
+				final AffineTransform3D model = vr.getModel().copy();
+
+				if ( !Double.isNaN( downsampling ) )
+					TransformVirtual.scaleTransform( model, 1.0 / downsampling );
+
+				inputs.models.put( viewId, model.copy() );
+
+				RandomAccessibleInterval inputImg = DownsampleTools.openDownsampled( imgloader, viewId, model, new double[ 3 ] );
+
+				if ( intensityAdjustments != null && intensityAdjustments.containsKey( viewId ) )
+					inputImg = IntensityCorrection.correct( inputImg, intensityAdjustments.get( viewId ) );
+
+				images.add( TransformView.transformView( inputImg, model, bb, MultiViewDeconvolution.minValueImg, MultiViewDeconvolution.outsideValueImg, 1 ) );
+
+				final DeconvolutionView view = new DeconvolutionView();
+				view.image = new FinalInterval( inputImg );
+				view.model = model;
+				view.rangeFusion = Util.getArrayFromValue( blendingRangeFusion, 3 );
+				view.borderFusion = Util.getArrayFromValue( blendingBorderFusion, 3 );
+				view.rangeDecon = Util.getArrayFromValue( blendingRangeDecon, 3 );
+				view.borderDecon = Util.getArrayFromValue( blendingBorderDecon, 3 );
+
+				final BasicViewDescription< ? > vd = spimData.getSequenceDescription().getViewDescriptions().get( viewId );
+
+				FusionTools.adjustBlending( vd, view.rangeFusion, view.borderFusion, model );
+				FusionTools.adjustBlending( vd, view.rangeDecon, view.borderDecon, model );
+
+				weightsFusion.add( TransformWeight.transformBlending( inputImg, view.borderFusion, view.rangeFusion, model, bb ) );
+				weightsDecon.add( TransformWeight.transformBlending( inputImg, view.borderDecon, view.rangeDecon, model, bb ) );
+
+				views.add( view );
+			}
+
+			final Img< FloatType > image = FusionTools.copyImgNoTranslation(
+					new FusedRandomAccessibleInterval( zeroMin, Fusion.AVG, images, weightsFusion ), new ArrayImgFactory<>( new FloatType() ), new FloatType(), null );
+
+			// the sum of the weights of the views
+			final Img< FloatType > weight = ArrayImgs.floats( zeroMin.dimensionsAsLongArray() );
+			final List< Cursor< FloatType > > w = new ArrayList<>();
+
+			for ( final RandomAccessibleInterval< FloatType > weightDecon : weightsDecon )
+				w.add( Views.flatIterable( FusionTools.copyImgNoTranslation( weightDecon, new ArrayImgFactory<>( new FloatType() ), new FloatType(), null ) ).cursor() );
+
+			for ( final FloatType sum : weight )
+			{
+				double sumW = 0;
+
+				for ( final Cursor< FloatType > c : w )
+					sumW += c.next().getRealDouble();
+
+				sum.set( ( float )sumW );
+			}
+
+			inputs.groups.add( group );
+			inputs.images.add( image );
+			inputs.weights.add( weight );
+			inputs.views.add( views );
+
+			unnormalizedWeights.put( group, weight );
+		}
+
+		final HashMap< Group< V >, RandomAccessibleInterval< FloatType > > normalizedWeights = ProcessInputImages.normalizeWeights(
+				unnormalizedWeights, inputs.groups, osemspeedup, MultiViewDeconvolution.additionalSmoothBlending, MultiViewDeconvolution.maxDiffRange, MultiViewDeconvolution.scalingRange );
+
+		for ( final Group< V > group : inputs.groups )
+			inputs.normalizedWeights.add( FusionTools.copyImgNoTranslation( normalizedWeights.get( group ), new ArrayImgFactory<>( new FloatType() ), new FloatType(), null ) );
+
+		return inputs;
 	}
 
 	/**

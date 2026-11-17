@@ -33,13 +33,14 @@ import net.imglib2.Positionable;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealPositionable;
-import net.imglib2.RealRandomAccess;
 import net.imglib2.img.Img;
 import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.img.display.imagej.ImageJFunctions;
+import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
-import net.preibisch.mvrecon.process.fusion.transformed.weights.BlendingRealRandomAccess;
+import net.imglib2.view.Views;
+import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 
 public class NormalizingRandomAccessibleInterval< T extends RealType< T > > implements RandomAccessibleInterval< T >
 {
@@ -151,14 +152,15 @@ public class NormalizingRandomAccessibleInterval< T extends RealType< T > > impl
 		final ArrayList< Img< FloatType > > imgs = new ArrayList<Img< FloatType >>();
 		final ArrayList< Cursor< FloatType > > cursors = new ArrayList<Cursor<FloatType>>();
 		final ArrayList< Interval > intervals = new ArrayList<Interval>();
-		final ArrayList< RealRandomAccess< FloatType > > blends = new ArrayList<RealRandomAccess<FloatType>>();
+		final ArrayList< Cursor< FloatType > > blends = new ArrayList<Cursor<FloatType>>();
 
-		final float blending[] = new float[]{ 30, 10 };
-		final float border[] = new float[]{ 0, 0 };
+		// the blending of the fusion is 3-dimensional, the intervals are planes (z has no blending then)
+		final float blending[] = new float[]{ 30, 10, 1 };
+		final float border[] = new float[]{ 0, 0, 0 };
 
-		intervals.add( new FinalInterval( new long[]{ 50, 0 }, new long[]{ 450, 300 } ) );
-		intervals.add( new FinalInterval( new long[]{ 250, 150 }, new long[]{ 700, 800 } ) );
-		intervals.add( new FinalInterval( new long[]{ 350, 50 }, new long[]{ 800, 400 } ) );
+		intervals.add( new FinalInterval( new long[]{ 50, 0, 0 }, new long[]{ 450, 300, 0 } ) );
+		intervals.add( new FinalInterval( new long[]{ 250, 150, 0 }, new long[]{ 700, 800, 0 } ) );
+		intervals.add( new FinalInterval( new long[]{ 350, 50, 0 }, new long[]{ 800, 400, 0 } ) );
 /*
 		Random rnd = new Random( 35467 );
 		for ( int i = 0; i < 5; ++i )
@@ -179,7 +181,7 @@ public class NormalizingRandomAccessibleInterval< T extends RealType< T > > impl
 			} while ( y2 <= y1 );
 
 			System.out.println( x1 + ", " + y1 + " >>> " + x2 + ", " + y2 );
-			intervals.add( new FinalInterval( new long[]{ x1, y1 }, new long[]{ x2, y2 } ) );
+			intervals.add( new FinalInterval( new long[]{ x1, y1, 0 }, new long[]{ x2, y2, 0 } ) );
 		}
 */
 		for ( int i = 0; i < intervals.size(); ++i )
@@ -189,7 +191,7 @@ public class NormalizingRandomAccessibleInterval< T extends RealType< T > > impl
 		}
 
 		for ( final Interval i : intervals )
-			blends.add( new BlendingRealRandomAccess( i, border, blending ) );
+			blends.add( Views.flatIterable( BlkViews.cached( BlkViews.blending( i, border, blending, new AffineTransform3D() ), new FinalInterval( size, size, 1 ), size ) ).cursor() );
 
 		while ( cursors.get( 0 ).hasNext() )
 		{
@@ -198,11 +200,10 @@ public class NormalizingRandomAccessibleInterval< T extends RealType< T > > impl
 			for ( int i = 0; i < intervals.size(); ++i )
 			{
 				final Cursor< FloatType > c = cursors.get( i );
-				final RealRandomAccess< FloatType > b = blends.get( i );
+				final Cursor< FloatType > b = blends.get( i );
 	
 				c.fwd();
-				b.setPosition( c );
-				final float w = b.get().getRealFloat();
+				final float w = b.next().getRealFloat();
 				c.get().set( w );
 
 				if ( w > 0 )

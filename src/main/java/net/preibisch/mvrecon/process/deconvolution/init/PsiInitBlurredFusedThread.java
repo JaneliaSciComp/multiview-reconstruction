@@ -23,22 +23,25 @@
 package net.preibisch.mvrecon.process.deconvolution.init;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 
 import net.imglib2.Cursor;
-import net.imglib2.IterableInterval;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.RealSum;
-import net.imglib2.view.Views;
 import net.preibisch.mvrecon.fiji.ImgLib2Temp.Triple;
 import net.preibisch.mvrecon.fiji.ImgLib2Temp.ValueTriple;
-import net.preibisch.mvrecon.process.deconvolution.MultiViewDeconvolution;
 import net.preibisch.mvrecon.process.fusion.ImagePortion;
 
 /**
- * Fuse one portion of a paralell fusion, supports no weights
+ * Fuses one portion of the deconvolved image for {@link PsiInitBlurredFused}: every pixel is the average of the
+ * views that have data there (an intensity above 0), weighted with their weights, and 0 where no view has data
+ * or the views that have data have no weight. The weight of a view is only read where it has data.
+ * <p>
+ * Returns the sum and the number of the pixels that have data, each pixel with the plain average of the views
+ * that have data there, and the maximal intensity of every view.
  *
  * @author Stephan Preibisch (stephan.preibisch@gmx.de)
  */
@@ -46,158 +49,92 @@ public class PsiInitBlurredFusedThread implements Callable< Triple< RealSum, Lon
 {
 	final ImagePortion portion;
 	final RandomAccessibleInterval< FloatType > psi;
-	final ArrayList< RandomAccessibleInterval< FloatType > > imgs;
+	final List< ? extends RandomAccessibleInterval< FloatType > > imgs, weights;
 
-	final IterableInterval< FloatType > psiIterable;
-	final ArrayList< IterableInterval< FloatType > > iterableImgs;
-
-	final RealSum realSum;
-
-	boolean compatibleIteration;
-
+	/**
+	 * @param portion - the pixels of {@code psi} to fuse
+	 * @param psi - the deconvolved image
+	 * @param imgs - the images of the views, of the size of {@code psi}: above 0 where a view has data
+	 * @param weights - the weights of the views, of the size of {@code psi}
+	 */
 	public PsiInitBlurredFusedThread(
 			final ImagePortion portion,
 			final RandomAccessibleInterval< FloatType > psi,
-			final ArrayList< RandomAccessibleInterval< FloatType > > imgs )
+			final List< ? extends RandomAccessibleInterval< FloatType > > imgs,
+			final List< ? extends RandomAccessibleInterval< FloatType > > weights )
 	{
 		this.portion = portion;
 		this.psi = psi;
 		this.imgs = imgs;
-
-		this.psiIterable = Views.iterable( psi );
-		this.iterableImgs = new ArrayList< IterableInterval< FloatType > >();
-
-		this.realSum = new RealSum();
-
-		compatibleIteration = true;
-
-		for ( final RandomAccessibleInterval< FloatType > img : imgs )
-		{
-			final IterableInterval< FloatType > imgIterable = Views.iterable( img );
-
-			if ( !psiIterable.iterationOrder().equals( imgIterable.iterationOrder() ) )
-				compatibleIteration = false;
-
-			this.iterableImgs.add( imgIterable );
-		}
+		this.weights = weights;
 	}
 
 	@Override
 	public Triple< RealSum, Long, float[] > call()
 	{
-		final Cursor< FloatType > psiCursor = psiIterable.localizingCursor();
+		final Cursor< FloatType > psiCursor = psi.localizingCursor();
 		psiCursor.jumpFwd( portion.getStartPosition() );
 
-		final int m = iterableImgs.size();
+		final int m = imgs.size();
+
+		final ArrayList< RandomAccess< FloatType > > i = new ArrayList<>();
+		final ArrayList< RandomAccess< FloatType > > w = new ArrayList<>();
+
+		for ( int j = 0; j < m; ++j )
+		{
+			i.add( imgs.get( j ).randomAccess() );
+			w.add( weights.get( j ).randomAccess() );
+		}
+
+		final RealSum realSum = new RealSum();
+		final float[] max = new float[ m ];
 		long count = 0;
 
-		final float[] max = new float[ imgs.size() ];
-		for ( int i = 0; i < max.length; ++i )
-			max[ i ] = 0;
-
-		if ( compatibleIteration )
+		for ( long l = 0; l < portion.getLoopSize(); ++l )
 		{
-			final ArrayList< Cursor< FloatType > > cursorImgs = new ArrayList< Cursor< FloatType > >();
+			final FloatType p = psiCursor.next();
 
-			for ( final IterableInterval< FloatType > img : iterableImgs )
+			double sumI = 0;
+			double sumW = 0;
+
+			double sum = 0;
+			int numViews = 0;
+
+			for ( int j = 0; j < m; ++j )
 			{
-				final Cursor< FloatType > imgCursor = img.cursor();
-				imgCursor.jumpFwd( portion.getStartPosition() );
-				cursorImgs.add( imgCursor );
+				final RandomAccess< FloatType > img = i.get( j );
+				img.setPosition( psiCursor );
+
+				final double intensity = img.get().getRealDouble();
+
+				if ( intensity > 0 )
+				{
+					final RandomAccess< FloatType > weightImg = w.get( j );
+					weightImg.setPosition( psiCursor );
+
+					final double weight = weightImg.get().getRealDouble();
+
+					sumI += intensity * weight;
+					sumW += weight;
+
+					max[ j ] = Math.max( max[ j ], (float)intensity );
+					sum += intensity;
+					++numViews;
+				}
 			}
 
-			for ( int j = 0; j < portion.getLoopSize(); ++j )
-				if ( compatibleLoop( psiCursor, cursorImgs, max, realSum, m ) > 0 )
-					++count;
-		}
-		else
-		{
-			final ArrayList< RandomAccess< FloatType > > randomAccessImgs = new ArrayList< RandomAccess< FloatType > >();
+			if ( sumW > 0 )
+				p.set( (float)( sumI / sumW ) );
+			else
+				p.set( 0 );
 
-			for ( final RandomAccessibleInterval< FloatType > img : imgs )
-				randomAccessImgs.add( img.randomAccess() );
-
-			for ( int j = 0; j < portion.getLoopSize(); ++j )
-				if ( incompatibleLoop( psiCursor, randomAccessImgs, max, realSum, m ) > 0 )
-					++count;
-		}
-
-		return new ValueTriple< RealSum, Long, float[] >( realSum, new Long( count ), max );
-	}
-
-	private static final int compatibleLoop(
-			final Cursor< FloatType > psiCursor,
-			final ArrayList< Cursor< FloatType > > cursorImgs,
-			final float[] max,
-			final RealSum realSum,
-			final int m )
-	{
-		double sum = 0;
-		int count = 0;
-
-		for ( int j = 0; j < m; ++j )
-		{
-			final float i = cursorImgs.get( j ).next().get();
-
-			if ( i > 0 )
+			if ( numViews > 0 )
 			{
-				max[ j ] = Math.max( max[ j ], i );
-				sum += i;
+				realSum.add( sum / numViews );
 				++count;
 			}
 		}
 
-		if ( count > 0 )
-		{
-			final double i = sum / count;
-			realSum.add( i );
-			psiCursor.next().set( (float)i ); // has fused data from n views
-		}
-		else
-		{
-			psiCursor.next().set( MultiViewDeconvolution.minValue ); // minimal deconvolution value
-		}
-
-		return count;
-	}
-
-	private static final int incompatibleLoop(
-			final Cursor< FloatType > psiCursor,
-			final ArrayList< RandomAccess< FloatType > > randomAccessImgs,
-			final float[] max,
-			final RealSum realSum,
-			final int m )
-	{
-		final FloatType p = psiCursor.next();
-		double sum = 0;
-		int count = 0;
-
-		for ( int j = 0; j < m; ++j )
-		{
-			final RandomAccess< FloatType > randomAccessImg = randomAccessImgs.get( j );
-			randomAccessImg.setPosition( psiCursor );
-
-			final float i = randomAccessImg.get().get();
-
-			if ( i > 0 )
-			{
-				max[ j ] = Math.max( max[ j ], i );
-				sum += i;
-				++count;
-			}
-		}
-
-		if ( count > 0 )
-		{
-			final double i = sum / count;
-			realSum.add( i );
-			p.set( (float)i ); // has fused data from n views
-		}
-		else
-		{
-			p.set( 0 ); // minimal deconvolution value
-		}
-
-		return count;
+		return new ValueTriple< RealSum, Long, float[] >( realSum, count, max );
 	}
 }

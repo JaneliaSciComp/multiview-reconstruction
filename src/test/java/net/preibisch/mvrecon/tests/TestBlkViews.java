@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -998,5 +999,96 @@ public class TestBlkViews
 
 		final Interval both = Intervals.intersect( interval, zeroMin );
 		assertTrue( OldFusion.compare( Views.interval( image, both ), Views.interval( imageZeroMin, both ) ).maxRel() < 2e-4 );
+	}
+
+	/**
+	 * {@code cachedBounded} shows the same image and holds on to the blocks it computed: with room for all blocks
+	 * each one is computed once, however often it is read; with room for fewer, blocks are computed again.
+	 */
+	@Test
+	public void cachedBounded()
+	{
+		final AffineTransform3D t = transforms( img ).get( "sheared" );
+		final BlockSupplier< FloatType > blocks = BlkViews.image( img, t, 1, 1, 0 );
+
+		final Interval interval = new FinalInterval( new long[] { 13, -7, 21 }, new long[] { 90, 60, 75 } );
+		final RandomAccessibleInterval< FloatType > image = BlkViews.cached( blocks, interval, 32 );
+
+		long numBlocks = 1;
+		for ( int d = 0; d < 3; ++d )
+			numBlocks *= ( interval.dimension( d ) + 31 ) / 32;
+
+		final AtomicInteger computed = new AtomicInteger();
+		final RandomAccessibleInterval< FloatType > held = BlkViews.cachedBounded( new Counting( blocks, computed ), interval, 1000, 32 );
+
+		assertArrayEquals( interval.minAsLongArray(), held.minAsLongArray() );
+		assertArrayEquals( interval.maxAsLongArray(), held.maxAsLongArray() );
+		assertEquals( 0, computed.get() );
+
+		// read twice
+		for ( int i = 0; i < 2; ++i )
+		{
+			final Difference diff = OldFusion.compare( image, held );
+			assertTrue( diff.max > 500, diff.toString() );
+			assertEquals( 0, diff.maxAbs );
+		}
+
+		assertEquals( numBlocks, computed.get() );
+
+		// room for one block
+		computed.set( 0 );
+		assertEquals( 0, OldFusion.compare( image, BlkViews.cachedBounded( new Counting( blocks, computed ), interval, 1, 32 ) ).maxAbs );
+		assertTrue( computed.get() >= numBlocks );
+
+		// an interval at 0
+		final Interval zeroMin = new FinalInterval( 50, 40, 30 );
+		final RandomAccessibleInterval< FloatType > heldZeroMin = BlkViews.cachedBounded( blocks, zeroMin, 1000, 32 );
+		assertArrayEquals( new long[ 3 ], heldZeroMin.minAsLongArray() );
+		assertEquals( 0, OldFusion.compare( BlkViews.cached( blocks, zeroMin, 32 ), heldZeroMin ).maxAbs );
+	}
+
+	/** counts the blocks that are computed */
+	private static class Counting implements BlockSupplier< FloatType >
+	{
+		private final BlockSupplier< FloatType > blocks;
+
+		private final AtomicInteger count;
+
+		Counting( final BlockSupplier< FloatType > blocks, final AtomicInteger count )
+		{
+			this.blocks = blocks;
+			this.count = count;
+		}
+
+		@Override
+		public void copy( final Interval interval, final Object dest )
+		{
+			count.incrementAndGet();
+			blocks.copy( interval, dest );
+		}
+
+		@Override
+		public BlockSupplier< FloatType > threadSafe()
+		{
+			return new Counting( blocks.threadSafe(), count );
+		}
+
+		@Override
+		public BlockSupplier< FloatType > independentCopy()
+		{
+			return new Counting( blocks.independentCopy(), count );
+		}
+
+		@Override
+		public int numDimensions()
+		{
+			return blocks.numDimensions();
+		}
+
+		@Override
+		public FloatType getType()
+		{
+			return blocks.getType();
+		}
 	}
 }

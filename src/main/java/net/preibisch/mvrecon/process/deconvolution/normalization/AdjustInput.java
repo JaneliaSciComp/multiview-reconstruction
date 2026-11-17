@@ -28,7 +28,6 @@ import java.util.Vector;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import mpicbg.util.RealSum;
 import net.imglib2.Cursor;
@@ -64,8 +63,6 @@ public class AdjustInput
 	 */
 	final public static < T extends RealType< T > > double sumImg( final IterableInterval< T > img )
 	{
-		final AtomicInteger ai = new AtomicInteger( 0 );
-
 		// split up into many parts for multithreading
 		final Vector< ImagePortion > portions = FusionTools.divideIntoPortions( img.size() );
 		final RealSum[] sums = new RealSum[ portions.size() ];
@@ -74,15 +71,16 @@ public class AdjustInput
 		final ExecutorService taskExecutor = Executors.newFixedThreadPool( Threads.numThreads() );
 		final ArrayList< Callable< Void > > tasks = new ArrayList< Callable< Void > >();
 
-		for ( final ImagePortion portion : portions )
+		for ( int i = 0; i < portions.size(); ++i )
 		{
+			final ImagePortion portion = portions.get( i );
+			final int id = i;
+
 			tasks.add( new Callable< Void >() 
 			{
 				@Override
 				public Void call() throws Exception
 				{
-					final int id = ai.getAndIncrement();
-
 					final RealSum sum = new RealSum();
 
 					final Cursor< T > c = img.cursor();
@@ -112,9 +110,9 @@ public class AdjustInput
 
 		taskExecutor.shutdown();
 
+		// every portion once
 		final RealSum sum = new RealSum();
-		sum.add( sums[ 0 ].getSum() );
-		
+
 		for ( final RealSum s : sums )
 			sum.add( s.getSum() );
 

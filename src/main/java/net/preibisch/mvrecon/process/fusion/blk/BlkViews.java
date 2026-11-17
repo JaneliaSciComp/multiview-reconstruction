@@ -42,6 +42,9 @@ import net.imglib2.algorithm.blocks.transform.Transform;
 import net.imglib2.algorithm.blocks.transform.Transform.Interpolation;
 import net.imglib2.blocks.PrimitiveBlocks;
 import net.imglib2.cache.img.CachedCellImg;
+import net.imglib2.cache.img.ReadOnlyCachedCellImgFactory;
+import net.imglib2.cache.img.ReadOnlyCachedCellImgOptions;
+import net.imglib2.cache.img.optional.CacheOptions.CacheType;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.NativeType;
 import net.imglib2.type.numeric.RealType;
@@ -327,8 +330,8 @@ public class BlkViews
 	 * An interval of a {@code BlockSupplier} as an image that is computed when it is accessed, in
 	 * blocks that are kept while memory allows (a {@code CachedCellImg} with soft references,
 	 * as "Display fused" uses it). Nothing is computed by this call; the image can be used like a
-	 * virtual one, copied (e.g. {@code FusionTools.copyImg}) or cached differently
-	 * ({@code FusionTools.cacheRandomAccessibleInterval}).
+	 * virtual one or copied (e.g. {@code FusionTools.copyImg}); see {@link #cachedBounded} for an
+	 * image that holds on to its blocks.
 	 *
 	 * @param blocks
 	 * 		e.g. a transformed image, a weight or a fused image
@@ -346,6 +349,46 @@ public class BlkViews
 			final Interval interval,
 			final int... blockSize )
 	{
+		return cellImg( blocks, interval, ReadOnlyCachedCellImgOptions.options().cellDimensions( blockSize ) );
+	}
+
+	/**
+	 * As {@link #cached}, but the image holds on to the blocks it computed: the {@code maxNumBlocks}
+	 * most recently used blocks stay in memory as long as the image is used (strong references),
+	 * whatever memory is needed elsewhere. A block beyond that number is dropped and computed again
+	 * when it is accessed again. The image needs at most {@code maxNumBlocks} blocks of memory; with
+	 * at least as many as it has blocks, everything is computed once.
+	 *
+	 * @param blocks
+	 * 		e.g. a transformed image, a weight or a fused image
+	 * @param interval
+	 * 		the interval of {@code blocks} to show, in its (the target) coordinates
+	 * @param maxNumBlocks
+	 * 		the number of blocks that are held
+	 * @param blockSize
+	 * 		the size of the blocks that are computed and held (extended or truncated to the number of dimensions)
+	 * @param <T>
+	 * 		type of the blocks
+	 *
+	 * @return the image over {@code interval} (its min is the min of {@code interval})
+	 */
+	public static < T extends NativeType< T > > RandomAccessibleInterval< T > cachedBounded(
+			final BlockSupplier< T > blocks,
+			final Interval interval,
+			final long maxNumBlocks,
+			final int... blockSize )
+	{
+		return cellImg( blocks, interval, ReadOnlyCachedCellImgOptions.options().cellDimensions( blockSize ).cacheType( CacheType.BOUNDED ).maxCacheSize( maxNumBlocks ) );
+	}
+
+	/**
+	 * @return {@code interval} of {@code blocks} as a {@code CachedCellImg} with these options (the size of the cells, the cache)
+	 */
+	private static < T extends NativeType< T > > RandomAccessibleInterval< T > cellImg(
+			final BlockSupplier< T > blocks,
+			final Interval interval,
+			final ReadOnlyCachedCellImgOptions options )
+	{
 		final long[] min = interval.minAsLongArray();
 
 		boolean isZeroMin = true;
@@ -353,10 +396,11 @@ public class BlkViews
 			isZeroMin &= ( m == 0 );
 
 		// the cells of a CachedCellImg start at 0
-		final CachedCellImg< T, ? > img = BlockAlgoUtils.cellImg(
-				isZeroMin ? blocks : new Translated<>( blocks, min ),
+		final CachedCellImg< T, ? > img = new ReadOnlyCachedCellImgFactory().create(
 				interval.dimensionsAsLongArray(),
-				blockSize );
+				blocks.getType(),
+				BlockAlgoUtils.cellLoader( isZeroMin ? blocks : new Translated<>( blocks, min ) ),
+				options );
 
 		return isZeroMin ? img : Views.translate( img, min );
 	}

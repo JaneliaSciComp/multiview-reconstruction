@@ -115,6 +115,13 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
 
 public class FusionTools
 {
+	/**
+	 * How an image that is computed (e.g. the input images and the weights of the multi-view deconvolution, see
+	 * {@code ProcessInputImages}) is held: VIRTUAL - it is computed when it is accessed, and what was computed is kept
+	 * at most while memory allows; CACHED - it is computed in blocks when it is accessed, of which a limited number,
+	 * the most recently used ones, are held in memory; PRECOMPUTED - all of it is computed and copied into memory up
+	 * front.
+	 */
 	public static enum ImgDataType { VIRTUAL, CACHED, PRECOMPUTED };
 	public static String[] imgDataTypeChoice = new String[]{ "Virtual", "Cached", "Precompute Image" }; // still needed for deconvolution
 
