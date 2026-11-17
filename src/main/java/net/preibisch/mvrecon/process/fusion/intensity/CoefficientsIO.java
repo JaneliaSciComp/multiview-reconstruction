@@ -33,6 +33,13 @@ import org.janelia.saalfeldlab.n5.RawCompression;
 
 class CoefficientsIO {
 
+	/**
+	 * The attribute of {@link Coefficients#maskedBleaching()}. It is written only when it is {@code true}; a dataset
+	 * without it (every dataset written before the option existed) is read as {@code false}: earlier views bleach
+	 * wherever their footprint is.
+	 */
+	static final String MASKED_BLEACHING = "maskedBleaching";
+
 	private CoefficientsIO() {}
 
 	static void save(final Coefficients coefficients, final N5Writer n5Writer, final String datasetPath) {
@@ -56,6 +63,8 @@ class CoefficientsIO {
 			n5Writer.setAttribute(datasetPath, "threshold", coefficients.threshold());
 		if (coefficients.bleachFactor() > 0)
 			n5Writer.setAttribute(datasetPath, "bleachFactor", coefficients.bleachFactor());
+		if (coefficients.maskedBleaching())
+			n5Writer.setAttribute(datasetPath, MASKED_BLEACHING, true);
 
 		final long[] gridPosition = new long[n + 1];
 		for (int i = 0; i < coefficients.numCoefficients(); ++i) {
@@ -80,11 +89,14 @@ class CoefficientsIO {
 		}
 		final Double threshold = n5Reader.getAttribute(datasetPath, "threshold", double.class);
 		final Double bleachFactor = n5Reader.getAttribute(datasetPath, "bleachFactor", double.class);
+		final Boolean maskedBleaching = n5Reader.getAttribute(datasetPath, MASKED_BLEACHING, Boolean.class);
 		Coefficients loaded = new Coefficients(coefficients, fieldDimensions);
 		if (threshold != null)
 			loaded = loaded.withThreshold(threshold);
 		if (bleachFactor != null)
 			loaded = loaded.withBleachFactor(bleachFactor);
+		if (maskedBleaching != null && maskedBleaching)
+			loaded = loaded.withMaskedBleaching(true);
 		return loaded;
 	}
 }

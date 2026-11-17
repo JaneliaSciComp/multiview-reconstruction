@@ -31,9 +31,11 @@ import bdv.viewer.SourceAndConverter;
 import bdv.viewer.render.DefaultMipmapOrdering;
 import bdv.viewer.render.MipmapOrdering;
 import java.util.Arrays;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 import mpicbg.spim.data.sequence.VoxelDimensions;
+import net.imglib2.Dimensions;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealRandomAccessible;
 import net.imglib2.Volatile;
@@ -48,6 +50,7 @@ import net.imglib2.type.mask.Masked;
 import net.imglib2.type.numeric.ARGBType;
 import net.imglib2.type.numeric.NumericType;
 import net.imglib2.util.Cast;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 
 import static bdv.viewer.Interpolation.NEARESTNEIGHBOR;
 import static net.imglib2.view.fluent.RandomAccessibleIntervalView.Extension.zero;
@@ -78,23 +81,60 @@ public class VisualizeIntensityCorrection {
 	 *
 	 * @return wrapped {@code SourceAndConverter}.
 	 */
-	@SuppressWarnings("unchecked")
 	public static <T extends NativeType<T> & NumericType<T>, V extends Volatile<T> & NumericType<V>> SourceAndConverter<T> wrapWithIntensityCorrectedSource(// TODO rename?
 			final SourceAndConverter<?> soc,
 			final SharedQueue sharedQueue,
 			final IntFunction<Coefficients> timepointToCoefficients,
 			final BooleanSupplier enableIntensityCorrection
 	) {
+		return VisualizeIntensityCorrection.<T, V>wrapWithIntensityCorrectedSource(soc, sharedQueue, timepointToCoefficients, null, enableIntensityCorrection);
+	}
+
+	/**
+	 * Wrap the given {@code SourceAndConverter}, allowing to switch between unmodified and on-the-fly intensity-corrected images,
+	 * for a source that may show a sheared (stage-scanned) view.
+	 * <p>
+	 * The images of a sheared view are the canvases of its resolution levels (the raw stack of a level with every
+	 * plane shifted by a whole number of pixels, padded with zeros), and its coefficient field lies over the raw
+	 * stack: the coefficients are looked up with the geometry of the level, and the padding is left unchanged.
+	 *
+	 * @param soc
+	 * 		the source to wrap
+	 * @param sharedQueue
+	 * 		queue for volatile block loading
+	 * @param timepointToCoefficients
+	 * 		provides intensity correction {@code Coefficients} for each timepoint index.
+	 * @param shearLevels
+	 * 		provides, for a mipmap level of the source and the image of that level, the geometry of the level
+	 * 		of the sheared view that the image is the canvas of (e.g. from {@code ShearedViews.level});
+	 * 		{@code null} if the source does not show a sheared view.
+	 * @param enableIntensityCorrection
+	 * 		if {@code true} (when asking for an image) intensity-correction is used.
+	 * @param <T>
+	 * 		pixel type
+	 * @param <V>
+	 * 		volatile pixel type
+	 *
+	 * @return wrapped {@code SourceAndConverter}.
+	 */
+	@SuppressWarnings("unchecked")
+	public static <T extends NativeType<T> & NumericType<T>, V extends Volatile<T> & NumericType<V>> SourceAndConverter<T> wrapWithIntensityCorrectedSource(
+			final SourceAndConverter<?> soc,
+			final SharedQueue sharedQueue,
+			final IntFunction<Coefficients> timepointToCoefficients,
+			final BiFunction<Integer, Dimensions, ShearGeometry.Level> shearLevels,
+			final BooleanSupplier enableIntensityCorrection
+	) {
 		final Source<T> source = (Source<T>) soc.getSpimSource();
 		final Converter<T, ARGBType> converter = (Converter<T, ARGBType>) soc.getConverter();
-		final Source<T> ics = new IntensityCorrectedSource<>(source, timepointToCoefficients, enableIntensityCorrection);
+		final Source<T> ics = new IntensityCorrectedSource<>(source, timepointToCoefficients, shearLevels, enableIntensityCorrection);
 		if (soc.asVolatile() == null) {
 			return new SourceAndConverter<>(ics, converter);
 		} else {
 			final SharedQueue queue = sharedQueue != null ? sharedQueue : new SharedQueue(Runtime.getRuntime().availableProcessors());
 			final Source<V> vsource = (Source<V>)(Object) soc.asVolatile().getSpimSource();
 			final Converter<V, ARGBType> vconverter = (Converter<V, ARGBType>)(Object) soc.asVolatile().getConverter();
-			final Source<V> vics = new VolatileIntensityCorrectedSource<>(source, vsource, sharedQueue, timepointToCoefficients, enableIntensityCorrection);
+			final Source<V> vics = new VolatileIntensityCorrectedSource<>(source, vsource, sharedQueue, timepointToCoefficients, shearLevels, enableIntensityCorrection);
 			return new SourceAndConverter<>(ics, converter, new SourceAndConverter<>(vics, vconverter));
 		}
 	}
@@ -116,6 +156,12 @@ public class VisualizeIntensityCorrection {
 		 * Maps timepoint index to coefficients
 		 */
 		private final IntFunction<Coefficients> timepointToCoefficients;
+
+		/**
+		 * Maps mipmap level and image of that level to the geometry of the level of a sheared view; null if the
+		 * view is not sheared
+		 */
+		private final BiFunction<Integer, Dimensions, ShearGeometry.Level> shearLevels;
 
 		private final BooleanSupplier enableIntensityCorrection;
 
@@ -139,6 +185,10 @@ public class VisualizeIntensityCorrection {
 		 * 		or the volatile version thereof.
 		 * @param timepointToCoefficients
 		 * 		provides intensity correction {@code Coefficients} for each timepoint index.
+		 * @param shearLevels
+		 * 		provides the geometry of a mipmap level if the source shows a sheared view, see
+		 * 		{@link VisualizeIntensityCorrection#wrapWithIntensityCorrectedSource(SourceAndConverter, SharedQueue, IntFunction, BiFunction, BooleanSupplier)};
+		 * 		{@code null} if it does not.
 		 * @param enableIntensityCorrection
 		 * 		if {@code true} (when asking for an image) intensity-correction is used.
 		 */
@@ -146,6 +196,7 @@ public class VisualizeIntensityCorrection {
 				final Source<S> imageSource,
 				final Source<T> delegate,
 				final IntFunction<Coefficients> timepointToCoefficients,
+				final BiFunction<Integer, Dimensions, ShearGeometry.Level> shearLevels,
 				final BooleanSupplier enableIntensityCorrection
 		) {
 			this.imageSource = imageSource;
@@ -153,6 +204,7 @@ public class VisualizeIntensityCorrection {
 			this.mipmapOrdering = delegate instanceof MipmapOrdering ?
 					(MipmapOrdering) delegate : new DefaultMipmapOrdering(delegate);
 			this.timepointToCoefficients = timepointToCoefficients;
+			this.shearLevels = shearLevels;
 			this.correctedImgs = new RandomAccessibleInterval[delegate.getNumMipmapLevels()];
 			this.currentImgs = new RandomAccessibleInterval[delegate.getNumMipmapLevels()];
 			this.enableIntensityCorrection = enableIntensityCorrection;
@@ -177,8 +229,10 @@ public class VisualizeIntensityCorrection {
 					} else {
 						cellDimensions = new int[] {64};
 					}
+					// the image of a sheared view is the canvas of the level; its coefficients lie over the raw stack
+					final ShearGeometry.Level shearLevel = shearLevels == null ? null : shearLevels.apply(level, image);
 					final RandomAccessibleInterval<S> corrected = BlockSupplier.of(image)
-							.andThen(FastLinearIntensityMap.linearIntensityMap(coefficients, image))
+							.andThen(FastLinearIntensityMap.linearIntensityMap(coefficients, image, shearLevel))
 							.toCellImg(image.dimensionsAsLongArray(), cellDimensions);
 					correctedImgs[level] = corrected;
 				}
@@ -276,9 +330,10 @@ public class VisualizeIntensityCorrection {
 		IntensityCorrectedSource(
 				final Source<T> source,
 				final IntFunction<Coefficients> timepointToCoefficients,
+				final BiFunction<Integer, Dimensions, ShearGeometry.Level> shearLevels,
 				final BooleanSupplier enableIntensityCorrection) {
 
-			super(source, source, timepointToCoefficients, enableIntensityCorrection);
+			super(source, source, timepointToCoefficients, shearLevels, enableIntensityCorrection);
 		}
 
 		@Override
@@ -298,9 +353,10 @@ public class VisualizeIntensityCorrection {
 				final Source<V> volatileDelegate,
 				final SharedQueue sharedQueue,
 				final IntFunction<Coefficients> timepointToCoefficients,
+				final BiFunction<Integer, Dimensions, ShearGeometry.Level> shearLevels,
 				final BooleanSupplier enableIntensityCorrection) {
 
-			super(delegate, volatileDelegate, timepointToCoefficients, enableIntensityCorrection);
+			super(delegate, volatileDelegate, timepointToCoefficients, shearLevels, enableIntensityCorrection);
 			this.sharedQueue = sharedQueue;
 
 			sharedQueue.ensureNumPriorities(delegate.getNumMipmapLevels());

@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.IntFunction;
 
 import org.janelia.saalfeldlab.n5.N5Reader;
@@ -51,9 +52,14 @@ import bdv.viewer.SourceAndConverter;
 import bdv.viewer.ViewerPanel;
 import bdv.viewer.render.AlphaWeightedAccumulateProjectorARGB;
 import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
+import net.imglib2.Dimensions;
 import net.imglib2.util.Cast;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
+import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -190,7 +196,19 @@ public class IntensityCorrectionViewer implements Callable< Void >
 			}
 
 			final IntFunction< Coefficients > timepointToCoefficients = timepointIndex -> perTimepoint[ timepointIndex ];
-			toShow.add( VisualizeIntensityCorrection.wrapWithIntensityCorrectedSource( source, sharedQueue, timepointToCoefficients, enableIntensityCorrection::get ) );
+
+			// the images of a sheared view are the canvases of its levels, its coefficients lie over the raw stack
+			final BasicViewSetup setup = seq.getViewSetups().get( setupId );
+			final BiFunction< Integer, Dimensions, ShearGeometry.Level > shearLevels;
+			if ( viewerImgLoader != null && Shear.isSheared( setup ) )
+			{
+				final double[][] resolutions = viewerImgLoader.getSetupImgLoader( setupId ).getMipmapResolutions();
+				shearLevels = ( level, image ) -> ShearedViews.level( setup, resolutions[ level ], image );
+			}
+			else
+				shearLevels = null;
+
+			toShow.add( VisualizeIntensityCorrection.wrapWithIntensityCorrectedSource( source, sharedQueue, timepointToCoefficients, shearLevels, enableIntensityCorrection::get ) );
 			++numCorrected;
 		}
 

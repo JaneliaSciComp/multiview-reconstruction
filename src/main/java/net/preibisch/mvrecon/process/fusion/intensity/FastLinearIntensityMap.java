@@ -40,6 +40,7 @@ import net.imglib2.type.PrimitiveType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Cast;
 import net.imglib2.util.IntervalIndexer;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 
 
 // TODO: move to sub-package?
@@ -67,6 +68,37 @@ public class FastLinearIntensityMap {
 	}
 
 	/**
+	 * Apply an interpolated linear intensity map to blocks of the standard
+	 * ImgLib2 {@code RealType}s, for an image that may be the image of a
+	 * sheared (stage-scanned) view.
+	 * <p>
+	 * The coefficient field of a view lies over the box that holds its data.
+	 * For an ordinary view that is the image. The image of a sheared view is
+	 * the canvas of the pyramid level it was opened at (the raw stack of the
+	 * level with every plane shifted by a whole number of pixels, padded with
+	 * zeros), and the coefficient field lies over the raw stack of that level:
+	 * a pixel of the canvas gets the coefficients of the raw pixel it holds,
+	 * and the padding is left unchanged.
+	 *
+	 * @param coefficients coefficients
+	 * @param imageDimensions dimensions of the image (whose first pixel is at 0)
+	 * @param shearLevel the geometry of the pyramid level the image is the
+	 * 		canvas of ({@code ShearedViews.level}), or {@code null} if the
+	 * 		view is not sheared
+	 * @param <T>
+	 * 		the input/output type
+	 *
+	 * @return factory for {@code UnaryBlockOperator} to intensity-map blocks of type {@code T}
+	 */
+	public static <T extends NativeType<T>> Function<BlockSupplier<T>, UnaryBlockOperator<T, T>> linearIntensityMap(
+			final Coefficients coefficients,
+			final Dimensions imageDimensions,
+			final ShearGeometry.Level shearLevel) {
+		return s -> createLinearIntensityMapOperator(
+				s.getType(), s.numDimensions(), coefficients, imageDimensions, shearLevel, ClampType.CLAMP);
+	}
+
+	/**
 	 * Create a {@code UnaryBlockOperator} to apply an interpolated linear
 	 * intensity map to blocks of the standard ImgLib2 {@code RealType}s.
 	 *
@@ -86,13 +118,41 @@ public class FastLinearIntensityMap {
 			final Coefficients coefficients,
 			final Dimensions imageDimensions,
 			final ClampType clampType) {
+		return createLinearIntensityMapOperator(type, numDimensions, coefficients, imageDimensions, null, clampType);
+	}
+
+	/**
+	 * Create a {@code UnaryBlockOperator} to apply an interpolated linear
+	 * intensity map to blocks of the standard ImgLib2 {@code RealType}s, for
+	 * an image that may be the image of a sheared view, see
+	 * {@link #linearIntensityMap(Coefficients, Dimensions, ShearGeometry.Level)}.
+	 *
+	 * @param type
+	 * 		instance of the input type
+	 * @param coefficients coefficients
+	 * @param imageDimensions dimensions of the image
+	 * @param shearLevel the geometry of the pyramid level the image is the
+	 * 		canvas of, or {@code null} if the view is not sheared
+	 * @param clampType how to clamp when converting to target type
+	 * @param <T>
+	 * 		the input/output type
+	 *
+	 * @return {@code UnaryBlockOperator} to intensity-map blocks of type {@code T}
+	 */
+	public static <T extends NativeType<T>> UnaryBlockOperator<T, T> createLinearIntensityMapOperator(
+			final T type,
+			final int numDimensions,
+			final Coefficients coefficients,
+			final Dimensions imageDimensions,
+			final ShearGeometry.Level shearLevel,
+			final ClampType clampType) {
 		if (numDimensions != imageDimensions.numDimensions() || numDimensions != coefficients.numDimensions()) {
 			throw new IllegalArgumentException("numDimensions mismatch");
 		}
 
 		final FloatType floatType = new FloatType();
 		final LinearIntensityMapProcessor processor = new LinearIntensityMapProcessor(
-				TransformCoefficients.create(imageDimensions, coefficients), coefficients.threshold(),
+				TransformCoefficients.create(imageDimensions, coefficients, shearLevel), coefficients.threshold(),
 				PerVoxelGain.of(coefficients));
 		final UnaryBlockOperator<FloatType, FloatType> op = new DefaultUnaryBlockOperator<>(floatType, floatType, numDimensions, numDimensions, processor);
 		return op.adaptSourceType(type, ClampType.NONE).adaptTargetType(type, clampType);

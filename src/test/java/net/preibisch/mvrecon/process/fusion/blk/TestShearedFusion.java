@@ -1337,31 +1337,25 @@ public class TestShearedFusion
 	}
 
 	/**
-	 * Intensity correction coefficients are not applied to sheared views yet: they are skipped for a sheared view (with
-	 * a warning that is logged once per run) and applied to the other views.
+	 * Intensity correction coefficients are applied to sheared views as to other views (the fusion of sheared tiles
+	 * with the coefficients of an intensity matching is tested in {@code TestShearedIntensity}): here two tiles of one
+	 * constant value, a sheared one and one that is not, each with its own coefficients. Where the fusion has no data
+	 * it stays 0: the padding of the sheared view is not turned into the offset of its coefficients.
 	 */
 	@Test
-	public void intensityCoefficientsAreSkippedForShearedViews()
+	public void intensityCoefficientsAreAppliedToShearedViews()
 	{
 		final List< TileSpec > tiles = constant( Arrays.asList( tile( 0, 0, 0, 3, 0 ), tile( 150, 0, 0 ) ), 1000 );
 		final Interval world = world( tiles );
 		final SpimData2 data = dataset( tiles );
 
-		// twice the intensity, everywhere
+		// the sheared tile: twice the intensity plus 100; the other one: three times the intensity
 		final Map< ViewId, Coefficients > coefficients = new HashMap<>();
-		coefficients.put( new ViewId( 0, 0 ), new Coefficients( new double[][] { { 2 }, { 0 } }, 1, 1, 1 ) );
-		coefficients.put( new ViewId( 0, 1 ), new Coefficients( new double[][] { { 2 }, { 0 } }, 1, 1, 1 ) );
-
-		ShearedViews.resetWarnings();
+		coefficients.put( new ViewId( 0, 0 ), new Coefficients( new double[][] { { 2 }, { 100 } }, 1, 1, 1 ) );
+		coefficients.put( new ViewId( 0, 1 ), new Coefficients( new double[][] { { 3 }, { 0 } }, 1, 1, 1 ) );
 
 		final Fused plain = fuse( data, views( data ), FusionType.AVG_BLEND, world, 1 );
 		final Fused corrected = fuse( data, views( data ), FusionType.AVG_BLEND, world, 1, 1, null, coefficients );
-
-		// it was logged by the fusion, and is not logged again until the next run
-		assertFalse( ShearedViews.warnOnce( ShearedViews.intensityCoefficientsWarning ) );
-		ShearedViews.resetWarnings();
-		assertTrue( ShearedViews.warnOnce( ShearedViews.intensityCoefficientsWarning ) );
-		ShearedViews.resetWarnings();
 
 		long sheared = 0, unsheared = 0;
 
@@ -1375,10 +1369,10 @@ public class TestShearedFusion
 
 			assertEquals( 1000, plain.data[ i ], 0.01 );
 
-			// the two tiles do not overlap: 1000 from the sheared one, 2000 from the other
-			if ( Math.abs( corrected.data[ i ] - 1000 ) < 0.01 )
+			// the two tiles do not overlap: 2100 from the sheared one, 3000 from the other
+			if ( Math.abs( corrected.data[ i ] - 2100 ) < 0.01 )
 				++sheared;
-			else if ( Math.abs( corrected.data[ i ] - 2000 ) < 0.01 )
+			else if ( Math.abs( corrected.data[ i ] - 3000 ) < 0.01 )
 				++unsheared;
 			else
 				fail( "pixel " + i + ": " + corrected.data[ i ] );

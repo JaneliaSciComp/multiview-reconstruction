@@ -75,8 +75,9 @@ public class BlkAffineFusion
 	 * <p>
 	 * Sheared (stage-scanned) views, whose images are padded with zeros, are fused from their valid region only, see
 	 * {@link ShearedViews}; they can be mixed with other views, and every fusion type but the content-based ones
-	 * (which are refused with an {@code IllegalArgumentException}) can be used. If no view overlaps the
-	 * {@code fusionInterval}, the result is an image without data (0 everywhere).
+	 * (which are refused with an {@code IllegalArgumentException}) can be used. Intensity adjustments are applied to
+	 * them as to other views: the coefficient field of a sheared view lies over its raw stack. If no view overlaps
+	 * the {@code fusionInterval}, the result is an image without data (0 everywhere).
 	 *
 	 * @param converter
 	 * 		converts from FloatType to the output type. Maybe null,
@@ -244,24 +245,22 @@ public class BlkAffineFusion
 
 			fusedViewIds.add( viewId );
 
-			Coefficients stored = intensityAdjustmentCoefficients == null ? null : intensityAdjustmentCoefficients.get( viewId );
-
-			if ( stored != null && shearLevel != null )
-			{
-				// the coefficients lie over the raw stack, their lookup in the canvas is not written yet
-				ShearedViews.warnOnce( ShearedViews.intensityCoefficientsWarning );
-				stored = null;
-			}
+			final Coefficients stored = intensityAdjustmentCoefficients == null ? null : intensityAdjustmentCoefficients.get( viewId );
 
 			// coefficients matched on unbleached intensities apply to unbleached intensities (as the preview does it):
-			// model maps the opened (downsampled) image to global
+			// model maps the opened (downsampled) image to global. Which voxels the earlier views have bleached is
+			// counted as the matching counted it: by the footprints of the views (for a sheared view its raw stack,
+			// not its padded image), or only where the earlier views are valid, as stored with the coefficients
 			final Coefficients coefficients = stored == null || stored.bleachFactor() == 0 ? stored
 					: stored.withBleaching( net.preibisch.mvrecon.process.fusion.intensity.Bleaching.of( viewId, model,
-							stored.bleachFactor(), sortedViewIds, viewRegistrations, viewDimensions ) );
+							stored.bleachFactor(), stored.maskedBleaching(), sortedViewIds, viewRegistrations, viewDescriptions ) );
 
+			// the coefficient field of a sheared view lies over the raw stack of the opened level, its image is
+			// the canvas of that level: the coefficients are looked up with the offset of each plane (shearLevel)
 			final BlockSupplier< FloatType > viewBlocks = transformedBlocks(
 					Cast.unchecked( inputImg ),
 					coefficients,
+					shearLevel,
 					transform, interpolation );
 			images.add( viewBlocks );
 
@@ -453,13 +452,14 @@ public class BlkAffineFusion
 	private static < T extends NativeType< T > > BlockSupplier< FloatType > transformedBlocks(
 			final RandomAccessibleInterval< T > inputImg,
 			final Coefficients coefficients,
+			final ShearGeometry.Level shearLevel, // the level inputImg is the canvas of, null for a view that is not sheared
 			final AffineTransform3D transform,
 			final Interpolation interpolation )
 	{
 		BlockSupplier< FloatType > blocks = BlockSupplier.of( extendInput( inputImg ) )
 				.andThen( Convert.convert( new FloatType() ) );
 		if ( coefficients != null )
-			blocks = blocks.andThen( FastLinearIntensityMap.linearIntensityMap( coefficients, inputImg ) );
+			blocks = blocks.andThen( FastLinearIntensityMap.linearIntensityMap( coefficients, inputImg, shearLevel ) );
 		return blocks.andThen( Transform.affine( transform, interpolation ) );
 	}
 

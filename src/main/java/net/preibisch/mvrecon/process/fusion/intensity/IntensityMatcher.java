@@ -39,11 +39,12 @@ import mpicbg.models.Model;
 import mpicbg.models.PointMatch;
 import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.sequence.ViewId;
-import net.imglib2.Cursor;
 import net.imglib2.Dimensions;
+import net.imglib2.FinalInterval;
 import net.imglib2.FinalRealInterval;
 import net.imglib2.Interval;
 import net.imglib2.Localizable;
+import net.imglib2.Point;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RealInterval;
@@ -67,12 +68,15 @@ import net.imglib2.util.LinAlgHelpers;
 import net.imglib2.util.Pair;
 import net.imglib2.util.ValuePair;
 import net.preibisch.mvrecon.process.fusion.intensity.mpicbg.FlattenedMatches;
+import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.overlap.ParallelepipedOverlap;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static net.imglib2.util.Intervals.intersect;
 import static net.imglib2.util.Intervals.isEmpty;
 import static net.imglib2.view.fluent.RandomAccessibleIntervalView.Extension.border;
+import static net.imglib2.view.fluent.RandomAccessibleIntervalView.Extension.zero;
 import static net.imglib2.view.fluent.RandomAccessibleView.Interpolation.nearestNeighbor;
 
 class IntensityMatcher {
@@ -93,6 +97,12 @@ class IntensityMatcher {
 	private final UnbleachFunction unbleach;
 
 	/**
+	 * Whether an earlier view has bleached a voxel only where it is valid ({@code true}), or wherever its footprint
+	 * covers the voxel ({@code false}).
+	 */
+	private final boolean maskedBleaching;
+
+	/**
 	 * @param spimData
 	 * @param renderScale
 	 * 		at which scale to sample images. For example, {@code renderScale = 0.25} means using 4 x downsampled images.
@@ -105,9 +115,30 @@ class IntensityMatcher {
 			final int[] coefficientsSize,
 			final UnbleachFunction unbleach
 	) {
+		this(spimData, renderScale, coefficientsSize, unbleach, false);
+	}
+
+	/**
+	 * @param spimData
+	 * @param renderScale
+	 * 		at which scale to sample images. For example, {@code renderScale = 0.25} means using 4 x downsampled images.
+	 * @param coefficientsSize
+	 * @param unbleach
+	 * @param maskedBleaching
+	 * 		whether an earlier view counts as having bleached a voxel only where the earlier view is valid (its
+	 * 		masks count); {@code false}: wherever its footprint covers the voxel
+	 */
+	IntensityMatcher(
+			final AbstractSpimData<?> spimData,
+			final double renderScale,
+			final int[] coefficientsSize,
+			final UnbleachFunction unbleach,
+			final boolean maskedBleaching
+	) {
 		this.spimData = spimData;
 		this.numCoefficients = coefficientsSize;
 		this.unbleach = unbleach;
+		this.maskedBleaching = maskedBleaching;
 		this.renderScale = new AffineTransform3D();
 		this.renderScale.scale(renderScale);
 	}
@@ -326,17 +357,28 @@ class IntensityMatcher {
         if (Intervals.isEmpty(overlap))
             return Collections.emptyList();
 
+        // Bounding boxes are exact only for tiles whose footprint and CoefficientRegions are boxes along the
+        // global axes. Those of any other tile (rotated, affine-registered, sheared) are parallelepipeds, whose
+        // bounding boxes can be far larger than they are (a sheared tile of a long scan), so for such tiles what
+        // the bounding boxes select is tested exactly: the tiles, their CoefficientRegions, and the pairs of them.
+        final boolean exact = !(t1.axisAligned && t2.axisAligned);
+        final double[][] footprint1 = exact ? t1.footprintCorners() : null;
+        final double[][] footprint2 = exact ? t2.footprintCorners() : null;
+        if (exact && !ParallelepipedOverlap.intersects(footprint1, footprint2))
+            return Collections.emptyList();
+
         // Now find out for which CoefficientRegions (transformed into global
         // coordinates) the intersection with overlap is non-empty. Those are
         // candidate regions for matching between tiles.
-        final List<CoefficientRegion> r1s = overlappingCoefficientRegions(t1, overlap);
-        final List<CoefficientRegion> r2s = overlappingCoefficientRegions(t2, overlap);
+        final List<CoefficientRegion> r1s = overlappingCoefficientRegions(t1, overlap, footprint2);
+        final List<CoefficientRegion> r2s = overlappingCoefficientRegions(t2, overlap, footprint1);
 
         // Find intersecting CoefficientRegion pairs.
         final List<Pair<CoefficientRegion, CoefficientRegion>> pairs = new ArrayList<>();
         for (final CoefficientRegion r1 : r1s) {
             for (final CoefficientRegion r2 : r2s) {
-                if (!isEmpty(intersect(r1.wbounds, r2.wbounds))) {
+                if (!isEmpty(intersect(r1.wbounds, r2.wbounds))
+                        && (!exact || ParallelepipedOverlap.intersects(r1.corners, r2.corners))) {
                     pairs.add(new ValuePair<>(r1, r2));
                 }
             }
@@ -347,11 +389,11 @@ class IntensityMatcher {
         LOG.debug("found {} CoefficientRegion pairs.", pairs.size());
 
         final List<RandomAccess<UnsignedByteType>> view1BleacherMasks = view1Bleachers.stream()
-                .map(v -> scaleTileBounds(renderScale, getTileInfo(v)))
+                .map(this::scaleBleacher)
                 .map(RandomAccessible::randomAccess)
                 .collect(Collectors.toList());
         final List<RandomAccess<UnsignedByteType>> view2BleacherMasks = view2Bleachers.stream()
-                .map(v -> scaleTileBounds(renderScale, getTileInfo(v)))
+                .map(this::scaleBleacher)
                 .map(RandomAccessible::randomAccess)
                 .collect(Collectors.toList());
 
@@ -359,11 +401,16 @@ class IntensityMatcher {
         // [ ] blk optimizations? E.g., render and match single line from both coefficient masks?
 
         final int mipmapLevel1 = bestMipmapLevel(renderScale, t1);
-        final int mipmapLevel2 = bestMatchingMipmapLevel(renderScale, t2, getPixelSize(mipmapToRenderCoordinates(t1, mipmapLevel1, renderScale)));
+        final int mipmapLevel2 = bestMatchingMipmapLevel(renderScale, t2, getPixelSize(t1, mipmapToRenderCoordinates(t1, mipmapLevel1, renderScale)));
         LOG.debug("using mipmapLevel {} for t1, mipmapLevel {} for t2", mipmapLevel1, mipmapLevel2);
 
         final RandomAccessible<? extends RealType<?>> scaledTile1 = Cast.unchecked(scaleTile(t1, mipmapLevel1, renderScale));
         final RandomAccessible<? extends RealType<?>> scaledTile2 = Cast.unchecked(scaleTile(t2, mipmapLevel2, renderScale));
+
+        // Where the sampled voxels of the tiles are valid; null for a tile all of whose voxels are
+        // (a sheared tile is not valid in the padding of its image)
+        final RandomAccessible<UnsignedByteType> scaledValid1 = scaleValidRegion(t1, mipmapLevel1, renderScale);
+        final RandomAccessible<UnsignedByteType> scaledValid2 = scaleValidRegion(t2, mipmapLevel2, renderScale);
 
         final List<CoefficientMatch> coefficientMatches = new ArrayList<>();
         for (final Pair<CoefficientRegion, CoefficientRegion> pair : pairs) {
@@ -373,51 +420,76 @@ class IntensityMatcher {
             final FinalRealInterval intersection = intersect(r1.wbounds, r2.wbounds);
             final FinalRealInterval scaledIntersection = renderScale.estimateBounds(intersection);
             final Interval renderInterval = Intervals.smallestContainingInterval(scaledIntersection);
-            final int numElements = (int) Intervals.numElements(renderInterval);
-            final FlattenedMatches flatCandidates = new FlattenedMatches(1, numElements);
+
+            // The voxels of the render grid to look at, line by line. Boxes along the global axes share
+            // their renderInterval; for other regions that box is tightened, and of each line only the
+            // voxels that can lie in both regions are looked at.
+            final SampleLines lines = exact
+                    ? SampleLines.tight(renderInterval, renderScale, t1, r1, t2, r2)
+                    : SampleLines.all(renderInterval);
+            final FlattenedMatches flatCandidates = new FlattenedMatches(1, lines.capacity());
             flatCandidates.setWeighted(false);
 //			final List<PointMatch> candidates = new ArrayList<>(numElements);
 
             final RandomAccessible<UnsignedByteType> mask1 = scaleTileCoefficient(renderScale, t1, r1.index);
             final RandomAccessible<UnsignedByteType> mask2 = scaleTileCoefficient(renderScale, t2, r2.index);
 
-            final Cursor<UnsignedByteType> cMask1 = mask1.view().interval(renderInterval).flatIterable().cursor();
-            final Cursor<UnsignedByteType> cMask2 = mask2.view().interval(renderInterval).flatIterable().cursor();
+            final RandomAccess<UnsignedByteType> raMask1 = mask1.randomAccess();
+            final RandomAccess<UnsignedByteType> raMask2 = mask2.randomAccess();
             final RandomAccess<? extends RealType<?>> raTile1 = scaledTile1.randomAccess();
             final RandomAccess<? extends RealType<?>> raTile2 = scaledTile2.randomAccess();
+            final RandomAccess<UnsignedByteType> raValid1 = scaledValid1 == null ? null : scaledValid1.randomAccess();
+            final RandomAccess<UnsignedByteType> raValid2 = scaledValid2 == null ? null : scaledValid2.randomAccess();
 
             final boolean hasMinIntensity = Double.isFinite( minIntensity );
             final boolean hasMaxIntensity = Double.isFinite( maxIntensity );
 
-            while (cMask1.hasNext()) {
-                final boolean m1 = cMask1.next().get() != 0;
-                final boolean m2 = cMask2.next().get() != 0;
-                if (m1 && m2) {
-                    raTile1.setPosition(cMask1);
-                    double p = raTile1.get().getRealDouble();
-                    if ( ( hasMinIntensity && p < minIntensity ) || ( hasMaxIntensity && p > maxIntensity ) )
-                        continue;
+            // flat iteration order (x runs fastest), as the Cursors over renderInterval had it
+            final long[] position = new long[3];
+            final long[] range = new long[2];
+            final Point pos = Point.wrap(position);
+            for (long line = 0; line < lines.numLines(); ++line) {
+                lines.range(line, range);
+                if (range[0] > range[1])
+                    continue;
+                lines.setLine(line, position);
+                for (long x = range[0]; x <= range[1]; ++x) {
+                    position[0] = x;
+                    final boolean m1 = raMask1.setPositionAndGet(pos).get() != 0;
+                    final boolean m2 = raMask2.setPositionAndGet(pos).get() != 0;
+                    if (m1 && m2) {
+                        // a voxel is used only where both tiles are valid (nearest neighbour: the sampled voxels)
+                        if (raValid1 != null && raValid1.setPositionAndGet(pos).get() == 0)
+                            continue;
+                        if (raValid2 != null && raValid2.setPositionAndGet(pos).get() == 0)
+                            continue;
 
-                    raTile2.setPosition(cMask1);
-                    double q = raTile2.get().getRealDouble();
-                    if ( ( hasMinIntensity && q < minIntensity ) || ( hasMaxIntensity && q > maxIntensity ) )
-                        continue;
+                        raTile1.setPosition(pos);
+                        double p = raTile1.get().getRealDouble();
+                        if ( ( hasMinIntensity && p < minIntensity ) || ( hasMaxIntensity && p > maxIntensity ) )
+                            continue;
 
-                    int numBleaches1 = 0;
-                    for (final RandomAccess<UnsignedByteType> b : view1BleacherMasks) {
-                        if (b.setPositionAndGet(cMask1).get() != 0)
-                            ++numBleaches1;
+                        raTile2.setPosition(pos);
+                        double q = raTile2.get().getRealDouble();
+                        if ( ( hasMinIntensity && q < minIntensity ) || ( hasMaxIntensity && q > maxIntensity ) )
+                            continue;
+
+                        int numBleaches1 = 0;
+                        for (final RandomAccess<UnsignedByteType> b : view1BleacherMasks) {
+                            if (b.setPositionAndGet(pos).get() != 0)
+                                ++numBleaches1;
+                        }
+                        p = unbleach.unbleach(p, numBleaches1);
+
+                        int numBleaches2 = 0;
+                        for (final RandomAccess<UnsignedByteType> b : view2BleacherMasks) {
+                            if (b.setPositionAndGet(pos).get() != 0)
+                                ++numBleaches2;
+                        }
+                        q = unbleach.unbleach(q, numBleaches2);
+
+                        flatCandidates.put(p, q, 1);
                     }
-                    p = unbleach.unbleach(p, numBleaches1);
-
-                    int numBleaches2 = 0;
-                    for (final RandomAccess<UnsignedByteType> b : view2BleacherMasks) {
-                        if (b.setPositionAndGet(cMask1).get() != 0)
-                            ++numBleaches2;
-                    }
-                    q = unbleach.unbleach(q, numBleaches2);
-
-                    flatCandidates.put(p, q, 1);
                 }
             }
             flatCandidates.flip();
@@ -480,6 +552,268 @@ class IntensityMatcher {
 			};
 		};
 		return new FunctionRandomAccessible<>(3, supplier, UnsignedByteType::new);
+	}
+
+	/**
+	 * Where an earlier view has bleached, on the render grid: 1 where the footprint of the view covers the voxel
+	 * (its grid box from {@code -0.5} to {@code max + 0.5}: the image of an ordinary view, the raw stack of a sheared
+	 * one, never the padding of its canvas), 0 elsewhere. With masked bleaching, the pixel of the view that is
+	 * closest to the voxel (the closest pixel of the raw stack, for a sheared view) has to be valid as well; without
+	 * masks that is the footprint again.
+	 *
+	 * @param bleacher
+	 * 		the earlier view
+	 *
+	 * @return mask of the voxels that {@code bleacher} has bleached
+	 */
+	RandomAccessible<UnsignedByteType> scaleBleacher(final ViewId bleacher) {
+		final TileInfo tile = getTileInfo(bleacher);
+		final ValidPixels.OfBox valid = maskedBleaching ? tile.getValidPixels() : null;
+		return valid == null ? scaleTileBounds(renderScale, tile) : scaleTileBounds(renderScale, tile, valid);
+	}
+
+	private static RandomAccessible<UnsignedByteType> scaleTileBounds(final AffineTransform3D renderScale, final TileInfo tile, final ValidPixels.OfBox valid) {
+		final AffineTransform3D scaleToUnit = new AffineTransform3D();
+		scaleToUnit.set(tile.unitBoundsToWorldTransform.inverse());
+		scaleToUnit.concatenate(renderScale.inverse());
+		final long[] size = tile.gridDimensions.dimensionsAsLongArray();
+		final Supplier<BiConsumer<Localizable, ? super UnsignedByteType>> supplier = () -> {
+			final RealPoint gridRealPos = new RealPoint(3);
+			final long[] pixel = new long[3];
+			return (pos, value) -> {
+				scaleToUnit.apply(pos, gridRealPos);
+				for (int d = 0; d < 3; ++d) {
+					final double u = gridRealPos.getDoublePosition(d);
+					if (0 != (int) Math.floor(u)) {
+						value.set(0);
+						return;
+					}
+					// u in [0, 1) is the grid box from -0.5 to max + 0.5: the closest pixel
+					pixel[d] = Math.min(size[d] - 1, (long) Math.floor(u * size[d]));
+				}
+				value.set(valid.isValid(pixel[0], pixel[1], pixel[2]) ? 1 : 0);
+			};
+		};
+		return new FunctionRandomAccessible<>(3, supplier, UnsignedByteType::new);
+	}
+
+	/**
+	 * Return the valid region of the image of the {@code tile} at the specified {@code renderScale}, looked up as
+	 * {@link #scaleTile} looks up the image: the value at a voxel of the render grid is the validity of the image
+	 * voxel that is sampled there (nearest neighbour). Beyond the image, where {@code scaleTile} repeats the border
+	 * of the image, nothing is valid.
+	 *
+	 * @param tile
+	 * 		tile to take the valid region from
+	 * @param mipmapLevel
+	 * 		resolution level of the source image
+	 * @param renderScale
+	 * 		transforms global coordinates to coordinates of the returned RandomAccessible
+	 *
+	 * @return transformed valid region (0 where the sampled voxel is not valid), or {@code null} if every voxel of
+	 * 		the image is valid
+	 */
+	private static RandomAccessible<UnsignedByteType> scaleValidRegion(final TileInfo tile, final int mipmapLevel, final AffineTransform3D renderScale) {
+		final ValidRegion valid = tile.getValidRegion(mipmapLevel);
+		if (valid == null)
+			return null;
+		final AffineTransform3D transform = mipmapToRenderCoordinates(tile, mipmapLevel, renderScale);
+		return RealViews.affine(valid.mask().view()
+						.extend(zero()).interpolate(nearestNeighbor()),
+				transform);
+	}
+
+	/**
+	 * The voxels of the render grid at which a pair of coefficient regions is sampled: the lines (along x) of an
+	 * interval, and of each line the first and the last voxel to look at. The lines are in flat order (y runs faster
+	 * than z). The part of a line is computed when it is asked for; nothing is kept per line.
+	 */
+	static final class SampleLines {
+
+		private final Interval interval;
+
+		private final long numLines;
+
+		/**
+		 * render grid to the coefficient grids of the two tiles (row packed) and the positions of the two regions
+		 * in them; null: every line whole
+		 */
+		private final double[][] toGrid;
+		private final long[][] cell;
+
+		private final long numVoxels;
+
+		private SampleLines(final Interval interval, final long numLines, final double[][] toGrid, final long[][] cell) {
+			this.interval = interval;
+			this.numLines = numLines;
+			this.toGrid = toGrid;
+			this.cell = cell;
+
+			if (toGrid == null) {
+				this.numVoxels = numLines == 0 ? 0 : Intervals.numElements(interval);
+			} else {
+				long n = 0;
+				final long[] range = new long[2];
+				for (long line = 0; line < numLines; ++line) {
+					range(line, range);
+					if (range[1] >= range[0])
+						n += range[1] - range[0] + 1;
+				}
+				this.numVoxels = n;
+			}
+		}
+
+		/**
+		 * Every voxel of {@code interval}.
+		 */
+		static SampleLines all(final Interval interval) {
+			return new SampleLines(interval, interval.dimension(1) * interval.dimension(2), null, null);
+		}
+
+		/**
+		 * The voxels at which two coefficient regions that are not boxes along the global axes can overlap. The
+		 * bounding box of a slanted region is far larger than the region, and so is the intersection of two such
+		 * boxes; here the box is the one around what the two regions (parallelepipeds) share, and each line of it
+		 * is cut to the voxels that lie in both regions. The cut is conservative (one voxel more at either end):
+		 * whether a voxel lies in a region is still decided voxel by voxel, by the masks of the regions.
+		 *
+		 * @param renderInterval
+		 * 		the intersection of the bounding boxes of the two regions on the render grid
+		 * @param renderScale
+		 * 		transforms global coordinates to the render grid
+		 */
+		static SampleLines tight(
+				final Interval renderInterval,
+				final AffineTransform3D renderScale,
+				final TileInfo t1,
+				final CoefficientRegion r1,
+				final TileInfo t2,
+				final CoefficientRegion r2
+		) {
+			final SampleLines none = new SampleLines(renderInterval, 0, null, null);
+
+			// the box around what the two regions share, in global coordinates
+			final RealInterval shared = ParallelepipedOverlap.intersectionBounds(
+					unitCube(r1.position), t1.coeffBoundsToWorldTransform,
+					unitCube(r2.position), t2.coeffBoundsToWorldTransform);
+			if (shared == null)
+				return none;
+
+			// on the render grid, with a margin against rounding, and never more than renderInterval
+			final RealInterval scaled = renderScale.estimateBounds(shared);
+			final long[] min = new long[3];
+			final long[] max = new long[3];
+			for (int d = 0; d < 3; ++d) {
+				min[d] = Math.max(renderInterval.min(d), (long) Math.floor(scaled.realMin(d) - MARGIN));
+				max[d] = Math.min(renderInterval.max(d), (long) Math.ceil(scaled.realMax(d) + MARGIN));
+				if (min[d] > max[d])
+					return none;
+			}
+			final Interval interval = new FinalInterval(min, max);
+
+			// render grid to the coefficient grids of the two tiles, as the masks of the regions compute it
+			final double[][] toGrid = { toGrid(t1, renderScale).getRowPackedCopy(), toGrid(t2, renderScale).getRowPackedCopy() };
+			final long[][] cell = { r1.position, r2.position };
+
+			return new SampleLines(interval, interval.dimension(1) * interval.dimension(2), toGrid, cell);
+		}
+
+		/**
+		 * The voxels of a line to look at.
+		 *
+		 * @param line
+		 * 		index of the line
+		 * @param range
+		 * 		is set to the first and the last voxel (their x); the last is smaller than the first if there is none
+		 */
+		void range(final long line, final long[] range) {
+			final long min = interval.min(0), max = interval.max(0);
+			if (toGrid == null) {
+				range[0] = min;
+				range[1] = max;
+				return;
+			}
+
+			final long ny = interval.dimension(1);
+			final long y = interval.min(1) + line % ny;
+			final long z = interval.min(2) + line / ny;
+			final double width = interval.dimension(0);
+
+			// the part [lo, hi] of the line that lies in both regions: region c of a tile is where
+			// c <= g(x) < c + 1 in every dimension of its coefficient grid, g(x) = a * x + b along the line
+			double lo = min, hi = max;
+			for (int t = 0; t < 2 && lo <= hi; ++t) {
+				final double[] m = toGrid[t];
+				for (int d = 0; d < 3 && lo <= hi; ++d) {
+					final double a = m[4 * d];
+					final double b = m[4 * d + 1] * y + m[4 * d + 2] * z + m[4 * d + 3];
+					final double c = cell[t][d];
+					if (Math.abs(a) * width < FLAT) {
+						// the line does not move through the regions in this dimension: all of it or none
+						final double g = a * min + b;
+						if (g < c - MARGIN || g > c + 1 + MARGIN)
+							hi = lo - 1;
+					} else {
+						final double x0 = (c - b) / a, x1 = (c + 1 - b) / a;
+						lo = Math.max(lo, Math.min(x0, x1));
+						hi = Math.min(hi, Math.max(x0, x1));
+					}
+				}
+			}
+
+			if (lo <= hi) {
+				// one voxel more at either end: the masks of the regions decide
+				range[0] = Math.max(min, (long) Math.ceil(lo) - 1);
+				range[1] = Math.min(max, (long) Math.floor(hi) + 1);
+			} else {
+				range[0] = 0;
+				range[1] = -1;
+			}
+		}
+
+		/** by how much boxes and lines are widened against rounding, in voxels of the render grid and in coefficient regions */
+		private static final double MARGIN = 1e-3;
+
+		/** a line that moves less than this (in coefficient regions) through a dimension of a coefficient grid does not cross its regions */
+		private static final double FLAT = 1e-6;
+
+		private static RealInterval unitCube(final long[] position) {
+			return new FinalRealInterval(
+					new double[] {position[0], position[1], position[2]},
+					new double[] {position[0] + 1, position[1] + 1, position[2] + 1});
+		}
+
+		private static AffineTransform3D toGrid(final TileInfo tile, final AffineTransform3D renderScale) {
+			final AffineTransform3D scaleToGrid = new AffineTransform3D();
+			scaleToGrid.set(tile.coeffBoundsToWorldTransform.inverse());
+			scaleToGrid.concatenate(renderScale.inverse());
+			return scaleToGrid;
+		}
+
+		long numLines() {
+			return numLines;
+		}
+
+		/** sets y and z of {@code position} to those of a line */
+		void setLine(final long line, final long[] position) {
+			final long ny = interval.dimension(1);
+			position[1] = interval.min(1) + line % ny;
+			position[2] = interval.min(2) + line / ny;
+		}
+
+		/** @return the number of voxels of all lines */
+		long numVoxels() {
+			return numVoxels;
+		}
+
+		/**
+		 * @return the number of voxels of all lines, which bounds the number of voxels the two regions share
+		 */
+		int capacity() {
+			if (numVoxels > Integer.MAX_VALUE - 8)
+				throw new IllegalStateException("Two coefficient regions overlap in " + numVoxels + " voxels of the render grid, too many to match. Please use a smaller render scale or more coefficients.");
+			return (int) numVoxels;
+		}
 	}
 
 	private static RandomAccessible<IntType> scaleTileCoefficients(final AffineTransform3D renderScale, final TileInfo tile) {
@@ -556,7 +890,7 @@ class IntensityMatcher {
 		int bestLevel = 0;
 		double bestDiff = Double.POSITIVE_INFINITY;
 		for (int l = 0; l < tile.numMipmapLevels(); l++) {
-			final double pixelSize = getPixelSize(mipmapToRenderCoordinates(tile, l, renderScale));
+			final double pixelSize = getPixelSize(tile, mipmapToRenderCoordinates(tile, l, renderScale));
 			final double diff = Math.abs(targetPixelSize - pixelSize);
 			if (diff < bestDiff) {
 				bestDiff = diff;
@@ -591,7 +925,7 @@ class IntensityMatcher {
 		double bestSize = 0;
 		for (int i = 0; i < tile.numMipmapLevels(); i++) {
 			final AffineTransform3D transform = mipmapToRenderCoordinates(tile, i, renderTransform);
-			final double pixelSize = getPixelSize(transform);
+			final double pixelSize = getPixelSize(tile, transform);
 			if (bestSize < (1 - acceptedError) && pixelSize > bestSize) {
 				bestSize = pixelSize;
 				bestLevel = i;
@@ -611,6 +945,28 @@ class IntensityMatcher {
 	private static double getPixelSize(final AffineTransform3D model) {
 		final double[] step = getStepSize(model);
 		return Math.min(step[0], Math.min(step[1], step[2]));
+	}
+
+	/**
+	 * Compute the pixel size of a mipmap level of the {@code tile} at the given transform of that level: the
+	 * {@link #getPixelSize(AffineTransform3D) pixel size at the transform}; except for a sheared tile, whose image
+	 * (the canvas of the level) steps along z by a slanted vector, the plane spacing plus what is left of the shear
+	 * at that level. For such a tile the distance of two planes is taken instead of the length of that step, which
+	 * is the pixel size of the deskewed stack.
+	 */
+	private static double getPixelSize(final TileInfo tile, final AffineTransform3D model) {
+		if (tile.extent.isImageBox())
+			return getPixelSize(model);
+
+		final double[] step = getStepSize(model);
+		final double[] x = {model.get(0, 0), model.get(1, 0), model.get(2, 0)};
+		final double[] y = {model.get(0, 1), model.get(1, 1), model.get(2, 1)};
+		final double[] z = {model.get(0, 2), model.get(1, 2), model.get(2, 2)};
+		final double[] normal = new double[3];
+		LinAlgHelpers.cross(x, y, normal);
+		final double area = LinAlgHelpers.length(normal);
+		final double planeSpacing = area > 0 ? Math.abs(LinAlgHelpers.dot(z, normal)) / area : step[2];
+		return Math.min(step[0], Math.min(step[1], planeSpacing));
 	}
 
 	/**
@@ -662,10 +1018,15 @@ class IntensityMatcher {
 	 * Use {@code IntervalIndexer} to get un-flattened coordinate c.
 	 * Make (c,c+1) interval and transform to world coordinates.
 	 * Intersect with {@code bounds} and collect overlapping coefficients into List.
+	 * <p>
+	 * If {@code otherFootprint} is given (tiles that are not boxes along the global axes), a region whose bounding
+	 * box intersects {@code bounds} is collected only if the region itself intersects that footprint, and it is
+	 * collected with its corners.
 	 */
 	private static List<CoefficientRegion> overlappingCoefficientRegions(
 			final TileInfo tile,
-			final RealInterval bounds // in world coordinates
+			final RealInterval bounds, // in world coordinates
+			final double[][] otherFootprint // corners of the footprint of the other tile in world coordinates, or null
 	) {
 		final int ncoeff = (int) Intervals.numElements(tile.numCoeffs);
 		final long[] cmin = new long[3];
@@ -677,7 +1038,13 @@ class IntensityMatcher {
 			IntervalIndexer.indexToPosition(i, tile.numCoeffs, cmin);
 			final FinalRealInterval wbounds = tile.coeffBoundsToWorldTransform.estimateBounds(cbounds);
 			if (!isEmpty(intersect(bounds, wbounds))) {
-				coefficientRegions.add(new CoefficientRegion(i, wbounds));
+				if (otherFootprint == null) {
+					coefficientRegions.add(new CoefficientRegion(i, wbounds));
+				} else {
+					final double[][] corners = tile.coefficientCorners(cmin);
+					if (ParallelepipedOverlap.intersects(corners, otherFootprint))
+						coefficientRegions.add(new CoefficientRegion(i, wbounds, cmin.clone(), corners));
+				}
 			}
 		}
 		return coefficientRegions;
@@ -688,9 +1055,21 @@ class IntensityMatcher {
 		final int index;
 		final RealInterval wbounds;
 
+		/** position of the region in the coefficient field; only for tiles that are tested exactly */
+		final long[] position;
+
+		/** the 8 corners of the region in world coordinates; only for tiles that are tested exactly */
+		final double[][] corners;
+
 		CoefficientRegion(final int index, final RealInterval wbounds) {
+			this(index, wbounds, null, null);
+		}
+
+		CoefficientRegion(final int index, final RealInterval wbounds, final long[] position, final double[][] corners) {
 			this.index = index;
 			this.wbounds = wbounds;
+			this.position = position;
+			this.corners = corners;
 		}
 
 		@Override
@@ -773,9 +1152,12 @@ class IntensityMatcher {
 	/**
 	 * Returns the bounding interval of the specified {@code view} in global coordinates.
 	 * This assumes the bounding box in images space is from min-0.5 to max+0.5.
+	 * <p>
+	 * It is the bounding interval of the footprint of the view: of its image, for a sheared view of its raw stack
+	 * as the integer shear places it in the image (the canvas), never of the padded canvas.
 	 */
 	static RealInterval getBounds(final TileInfo tile) {
-		return tile.model.estimateBounds(imageBounds(tile.dimensions));
+		return tile.gridModel.estimateBounds(imageBounds(tile.gridDimensions));
 	}
 
 	/**

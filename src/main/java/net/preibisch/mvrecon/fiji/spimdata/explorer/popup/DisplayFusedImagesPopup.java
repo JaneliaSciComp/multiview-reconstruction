@@ -221,8 +221,7 @@ public class DisplayFusedImagesPopup extends JMenu implements ExplorerWindowSeta
 					IOFunctions.println( intensity == null ? "No intensity correction stored for these views; fusing the images as they are."
 							: "Applying the stored intensity correction (Adjust Intensities)." );
 
-					// what the fusion has to say about sheared views (e.g. that it does not apply the intensity correction
-					// to them yet) is logged once per run, and each display is a run
+					// what the fusion has to say about sheared views is logged once per run, and each display is a run
 					ShearedViews.resetWarnings();
 
 					// same block-based fusion as Image Fusion (overlap is pre-filtered once, not per block)

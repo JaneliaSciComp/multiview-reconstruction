@@ -54,8 +54,12 @@ import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
  * ({@link #rawToTarget}); which views a block has to ask is decided from the whole raw box, the extent of the view
  * ({@code LazyFusionTools.viewBounds} and {@code viewExtent}).
  * <p>
+ * Intensity correction coefficients of a sheared view lie over its raw stack: the fusion applies them to the canvas
+ * of the opened level with the offset of each plane ({@link #level} gives the geometry that
+ * {@code FastLinearIntensityMap.linearIntensityMap} takes), and the padding stays 0.
+ * <p>
  * Not available for sheared views yet: the content-based fusion types ({@link #refusal}), whose weights are computed
- * from the padded canvas, and intensity correction coefficients, which the fusion does not apply to sheared views.
+ * from the padded canvas.
  */
 public class ShearedViews
 {
@@ -66,12 +70,6 @@ public class ShearedViews
 			"WARNING: 'Pixel Closest To Its Tile Center Wins' (CLOSEST_PIXEL_WINS) is used with sheared views. Tiles that continue each other along "
 			+ "the scan direction will hand over at their first or last planes over most of the field, not in the middle of their overlap. "
 			+ "'Pixel Deepest Inside Its View Wins' (DEEPEST_INSIDE_WINS) is made for sheared tiles.";
-
-	/**
-	 * What is logged when a fusion is asked to apply intensity correction coefficients to sheared views.
-	 */
-	public static final String intensityCoefficientsWarning =
-			"WARNING: intensity correction coefficients are not applied to sheared views yet. The sheared views are fused without them.";
 
 	/** the warnings that were logged since the last {@link #resetWarnings()} */
 	private static final Set< String > warned = ConcurrentHashMap.newKeySet();

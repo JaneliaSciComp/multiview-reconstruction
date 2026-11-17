@@ -48,9 +48,11 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.view.Views;
 import net.imglib2.util.Intervals;
 import net.imglib2.util.Util;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.fusion.intensity.IntensityMatcher.CoefficientMatch;
 import net.preibisch.mvrecon.process.fusion.intensity.mpicbg.Point1D;
 import net.preibisch.mvrecon.process.fusion.intensity.mpicbg.PointMatch1D;
+import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.overlap.ParallelepipedOverlap;
 
 import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
@@ -113,9 +115,47 @@ public class IntensityCorrection {
 		}
 	}
 
+	/**
+	 * The bounding box of a view in world coordinates: of its footprint, the box that holds its data from
+	 * {@code -0.5} to {@code max + 0.5} (whole pixels) under its registration. The box is the image of the view; for
+	 * a sheared (stage-scanned) view it is its raw stack as the integer shear places it in the image, never the
+	 * image itself (the canvas, which is padded with zeros).
+	 */
 	public static RealInterval getBounds(final AbstractSpimData<?> spimData, final ViewId viewId) {
 		final TileInfo tile = new TileInfo(new int[] {1, 1, 1}, spimData, viewId);
 		return IntensityMatcher.getBounds(tile);
+	}
+
+	/**
+	 * The footprint of a view in world coordinates, whose bounding box {@link #getBounds} gives: a parallelepiped.
+	 *
+	 * @return its 8 corners; corner {@code i} has the max of the box in x, y, z where bit 0, 1, 2 of {@code i} is
+	 *         set (the order of {@code ParallelepipedOverlap})
+	 */
+	public static double[][] getFootprint(final AbstractSpimData<?> spimData, final ViewId viewId) {
+		final TileInfo tile = new TileInfo(new int[] {1, 1, 1}, spimData, viewId);
+		return tile.footprintCorners();
+	}
+
+	/**
+	 * Whether two views overlap: their bounding boxes intersect, and, if their footprints are given, the footprints
+	 * themselves (two parallelepipeds) intersect as well. For views whose footprints are boxes along the world axes
+	 * (views that differ by translations and scalings) the second test never rejects what the first accepts; rotated,
+	 * affine-registered and sheared views can have bounding boxes that intersect while the views do not.
+	 *
+	 * @param bounds0 bounding box of the first view in world coordinates ({@link #getBounds})
+	 * @param footprint0 footprint of the first view ({@link #getFootprint}), or null to test the bounding boxes only
+	 * @param bounds1 bounding box of the second view
+	 * @param footprint1 footprint of the second view, or null to test the bounding boxes only
+	 */
+	public static boolean overlap(
+			final RealInterval bounds0,
+			final double[][] footprint0,
+			final RealInterval bounds1,
+			final double[][] footprint1
+	) {
+		return !isEmpty(intersect(bounds0, bounds1))
+				&& (footprint0 == null || footprint1 == null || ParallelepipedOverlap.intersects(footprint0, footprint1));
 	}
 
 	/**
@@ -132,16 +172,38 @@ public class IntensityCorrection {
 			final List<ViewId> views,
 			final Map<ViewId, RealInterval> viewBounds
 	) {
+		return getPotentialBleachers(views, viewBounds, null);
+	}
+
+	/**
+	 * Given a list of {@code ViewIds} in the order they were acquired (such
+	 * that views later in the list have been potentially bleached by earlier
+	 * views), finds for each {@code ViewId} the potential "bleachers" (earlier
+	 * views that overlap it, see {@link #overlap}).
+	 *
+	 * @param views list of all {@code ViewIds} in the order they were acquired
+	 * @param viewBounds maps {@code ViewId} to bounding box in world coordinates
+	 * @param viewFootprints maps {@code ViewId} to its footprint in world coordinates ({@link #getFootprint}),
+	 *        or null to test the bounding boxes only
+	 * @return maps every ViewId to the ViewIds of potential bleachers
+	 */
+	public static Map<ViewId, List<ViewId>> getPotentialBleachers(
+			final List<ViewId> views,
+			final Map<ViewId, RealInterval> viewBounds,
+			final Map<ViewId, double[][]> viewFootprints
+	) {
 		final Map<ViewId, List<ViewId>> viewBleachers = new HashMap<>();
 		for (int i = 0; i < views.size(); ++i) {
 			final ViewId view0 = views.get(i);
 			final RealInterval bounds0 = viewBounds.get(view0);
+			final double[][] footprint0 = viewFootprints == null ? null : viewFootprints.get(view0);
 			final List<ViewId> bleachers = new ArrayList<>();
 			viewBleachers.put(view0, bleachers);
 			for (int j = 0; j < i; ++j) {
 				final ViewId view1 = views.get(j);
 				final RealInterval bounds1 = viewBounds.get(view1);
-				if (!isEmpty(intersect(bounds0, bounds1))) {
+				final double[][] footprint1 = viewFootprints == null ? null : viewFootprints.get(view1);
+				if (overlap(bounds0, footprint0, bounds1, footprint1)) {
 					bleachers.add(view1);
 				}
 			}
@@ -247,7 +309,43 @@ public class IntensityCorrection {
             final int minNumInliers,
             final double maxTrust
     ) {
-        final IntensityMatcher matcher = new IntensityMatcher(spimData, renderScale, coefficientsSize, unbleachFunction);
+        return matchRansac(spimData,
+                viewId1, viewId1Bleachers,
+                viewId2, viewId2Bleachers,
+                unbleachFunction, false,
+                renderScale, coefficientsSize, minIntensity, maxIntensity, minNumCandidates,
+                ransacModel,
+                iterations, maxEpsilon, minInlierRatio, minNumInliers, maxTrust);
+    }
+
+    /**
+     * @param maskedBleaching whether an earlier view (a bleacher) has bleached a voxel only where the earlier view is
+     *        valid, i.e. its masks count; {@code false}: wherever its footprint covers the voxel (see {@link Bleaching})
+     * @param ransacModel 1D model to fit with RANSAC ({@code AffineModel1D}, {@code TranslationModel1D},
+     *        or any {@code InterpolatedAffineModel1D}, see {@link #regularizedAffineModel1D}); it is
+     *        copied, the given instance is never modified
+     */
+    public static ViewPairCoefficientMatches matchRansac(
+            final AbstractSpimData<?> spimData,
+            final ViewId viewId1,
+            final List<ViewId> viewId1Bleachers,
+            final ViewId viewId2,
+            final List<ViewId> viewId2Bleachers,
+            final UnbleachFunction unbleachFunction,
+            final boolean maskedBleaching,
+            final double renderScale,
+            final int[] coefficientsSize,
+            final double minIntensity,
+            final double maxIntensity,
+            final int minNumCandidates,
+            final Model<?> ransacModel,
+            final int iterations,
+            final double maxEpsilon,
+            final double minInlierRatio,
+            final int minNumInliers,
+            final double maxTrust
+    ) {
+        final IntensityMatcher matcher = new IntensityMatcher(spimData, renderScale, coefficientsSize, unbleachFunction, maskedBleaching);
         final List<CoefficientMatch> match = matcher.match(
                 viewId1, viewId1Bleachers, viewId2, viewId2Bleachers,
                 minIntensity, maxIntensity, minNumCandidates,
@@ -395,7 +493,40 @@ public class IntensityCorrection {
             final Model<?> model,
             final int numSamples
     ) {
-        final IntensityMatcher matcher = new IntensityMatcher(spimData, renderScale, coefficientsSize, unbleachFunction);
+        return matchHistograms(spimData,
+                viewId1, viewId1Bleachers,
+                viewId2, viewId2Bleachers,
+                unbleachFunction, false,
+                renderScale, coefficientsSize, minIntensity, maxIntensity, minNumCandidates,
+                model, numSamples);
+    }
+
+    /**
+     * @param maskedBleaching whether an earlier view (a bleacher) has bleached a voxel only where the earlier view is
+     *        valid, i.e. its masks count; {@code false}: wherever its footprint covers the voxel (see {@link Bleaching})
+     * @param model 1D model to fit to the matched histogram quantiles ({@code AffineModel1D},
+     *        {@code TranslationModel1D}, or any {@code InterpolatedAffineModel1D}, see
+     *        {@link #regularizedAffineModel1D}); it is copied, the given instance is never modified
+     * @param numSamples number of quantile samples taken from each intensity distribution
+     *        for the model fit (default 100)
+     */
+    public static ViewPairCoefficientMatches matchHistograms(
+            final AbstractSpimData<?> spimData,
+            final ViewId viewId1,
+            final List<ViewId> viewId1Bleachers,
+            final ViewId viewId2,
+            final List<ViewId> viewId2Bleachers,
+            final UnbleachFunction unbleachFunction,
+            final boolean maskedBleaching,
+            final double renderScale,
+            final int[] coefficientsSize,
+            final double minIntensity,
+            final double maxIntensity,
+            final int minNumCandidates,
+            final Model<?> model,
+            final int numSamples
+    ) {
+        final IntensityMatcher matcher = new IntensityMatcher(spimData, renderScale, coefficientsSize, unbleachFunction, maskedBleaching);
         final List<CoefficientMatch> match = matcher.match(
                 viewId1, viewId1Bleachers, viewId2, viewId2Bleachers,
                 minIntensity, maxIntensity, minNumCandidates,
@@ -421,7 +552,36 @@ public class IntensityCorrection {
             final double maxIntensity,
             final int minNumCandidates
     ) {
-        final IntensityMatcher matcher = new IntensityMatcher(spimData, renderScale, coefficientsSize, unbleachFunction);
+        return matchMedians(spimData,
+                viewId1, viewId1Bleachers,
+                viewId2, viewId2Bleachers,
+                unbleachFunction, false,
+                renderScale, coefficientsSize, minIntensity, maxIntensity, minNumCandidates);
+    }
+
+    /**
+     * Match {@code viewId1} and {@code viewId2} by the ratio of the medians of the voxels both see above
+     * {@code minIntensity}, see {@link #matchMedians(AbstractSpimData, ViewId, List, ViewId, List, UnbleachFunction,
+     * double, int[], double, double, int)}.
+     *
+     * @param maskedBleaching whether an earlier view (a bleacher) has bleached a voxel only where the earlier view is
+     *        valid, i.e. its masks count; {@code false}: wherever its footprint covers the voxel (see {@link Bleaching})
+     */
+    public static ViewPairCoefficientMatches matchMedians(
+            final AbstractSpimData<?> spimData,
+            final ViewId viewId1,
+            final List<ViewId> viewId1Bleachers,
+            final ViewId viewId2,
+            final List<ViewId> viewId2Bleachers,
+            final UnbleachFunction unbleachFunction,
+            final boolean maskedBleaching,
+            final double renderScale,
+            final int[] coefficientsSize,
+            final double minIntensity,
+            final double maxIntensity,
+            final int minNumCandidates
+    ) {
+        final IntensityMatcher matcher = new IntensityMatcher(spimData, renderScale, coefficientsSize, unbleachFunction, maskedBleaching);
         return new ViewPairCoefficientMatches(viewId1, viewId2, matcher.matchMedians(
                 viewId1, viewId1Bleachers, viewId2, viewId2Bleachers, minIntensity, maxIntensity, minNumCandidates));
     }
@@ -582,10 +742,28 @@ public class IntensityCorrection {
 			final RandomAccessibleInterval<T> image,
 			final Coefficients coefficients
 	) {
+		return correct(image, coefficients, null);
+	}
+
+	/**
+	 * {@link #correct(RandomAccessibleInterval, Coefficients)} for an image that may be the image of a sheared
+	 * (stage-scanned) view: the coefficient field of such a view spans its raw stack, and its image is the canvas of
+	 * the resolution level it was opened at (the raw stack of the level with every plane shifted by a whole number
+	 * of pixels, padded with zeros). Every pixel that holds a raw pixel is corrected with the coefficients of that
+	 * raw pixel; the padding is left unchanged.
+	 *
+	 * @param shearLevel the geometry of the resolution level {@code image} is the canvas of
+	 *        ({@code ShearedViews.level}), or null if the view is not sheared
+	 */
+	public static <T extends NativeType<T>> RandomAccessibleInterval<FloatType> correct(
+			final RandomAccessibleInterval<T> image,
+			final Coefficients coefficients,
+			final ShearGeometry.Level shearLevel
+	) {
 		final RandomAccessibleInterval<T> zeroMin = Views.zeroMin(image);
 		final RandomAccessibleInterval<FloatType> corrected = BlockSupplier.of(zeroMin)
 				.andThen(Convert.convert(new FloatType()))
-				.andThen(FastLinearIntensityMap.linearIntensityMap(coefficients, zeroMin))
+				.andThen(FastLinearIntensityMap.linearIntensityMap(coefficients, zeroMin, shearLevel))
 				.toCellImg(zeroMin.dimensionsAsLongArray(), 64);
 		return Views.translate(corrected, image.minAsLongArray());
 	}

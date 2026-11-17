@@ -55,6 +55,12 @@ public class Coefficients implements Serializable {
 	 */
 	private final double bleachFactor;
 
+	/**
+	 * Which voxels an earlier view has bleached: {@code false} (the default) = those its footprint covers,
+	 * {@code true} = of those only the ones where the earlier view is valid (its masks count), see {@link Bleaching}.
+	 */
+	private final boolean maskedBleaching;
+
 	/** Where the voxels of the view were imaged before; set per image by the caller, never stored. */
 	private final transient Bleaching bleaching;
 
@@ -80,16 +86,18 @@ public class Coefficients implements Serializable {
 		Arrays.setAll(flattenedCoefficients, i -> coefficients[i].clone());
 		threshold = Double.NaN;
 		bleachFactor = 0;
+		maskedBleaching = false;
 		bleaching = null;
 	}
 
 	private Coefficients(final Coefficients other, final double threshold, final double bleachFactor,
-			final Bleaching bleaching) {
+			final boolean maskedBleaching, final Bleaching bleaching) {
 		this.size = other.size;
 		this.strides = other.strides;
 		this.flattenedCoefficients = other.flattenedCoefficients;
 		this.threshold = threshold;
 		this.bleachFactor = bleachFactor;
+		this.maskedBleaching = maskedBleaching;
 		this.bleaching = bleaching;
 	}
 
@@ -106,7 +114,7 @@ public class Coefficients implements Serializable {
 	 *         (pass {@link Double#NaN} to correct every voxel)
 	 */
 	public Coefficients withThreshold(final double threshold) {
-		return new Coefficients(this, threshold, bleachFactor, bleaching);
+		return new Coefficients(this, threshold, bleachFactor, maskedBleaching, bleaching);
 	}
 
 	/**
@@ -123,7 +131,28 @@ public class Coefficients implements Serializable {
 	public Coefficients withBleachFactor(final double bleachFactor) {
 		if (!(bleachFactor >= 0 && bleachFactor < 1))
 			throw new IllegalArgumentException("bleachFactor must be in [0, 1), but was " + bleachFactor);
-		return new Coefficients(this, threshold, bleachFactor, bleaching);
+		return new Coefficients(this, threshold, bleachFactor, maskedBleaching, bleaching);
+	}
+
+	/**
+	 * Which voxels count as bleached by an earlier view, for the intensities these coefficients were matched on (it
+	 * only matters with a {@link #bleachFactor()} above 0). Fusion and preview rebuild the bleaching with it
+	 * ({@link Bleaching}), so that they unbleach what the matching unbleached.
+	 *
+	 * @return {@code false} (the default, and what coefficients stored without this field are read as): every voxel
+	 *         the footprint of an earlier view covers, whether the earlier view is valid there or not; {@code true}:
+	 *         only where the earlier view is valid as well, i.e. its masks count
+	 */
+	public boolean maskedBleaching() {
+		return maskedBleaching;
+	}
+
+	/**
+	 * @return a view of these coefficients that applies to intensities unbleached where earlier views are valid
+	 *         ({@code true}) or wherever their footprints are ({@code false}), see {@link #maskedBleaching()}
+	 */
+	public Coefficients withMaskedBleaching(final boolean maskedBleaching) {
+		return new Coefficients(this, threshold, bleachFactor, maskedBleaching, bleaching);
 	}
 
 	/** @return where the voxels of the image were imaged before, or null (not stored) */
@@ -134,10 +163,10 @@ public class Coefficients implements Serializable {
 	/**
 	 * @return a view of these coefficients that first unbleaches every voxel by {@code bleaching} (built for the image
 	 *         these coefficients are applied to, at its resolution level); null = no unbleaching. Only meaningful when
-	 *         {@link #bleachFactor()} is the factor the bleaching was built with.
+	 *         {@link #bleachFactor()} is the factor the bleaching was built with, with {@link #maskedBleaching()}.
 	 */
 	public Coefficients withBleaching(final Bleaching bleaching) {
-		return new Coefficients(this, threshold, bleachFactor, bleaching);
+		return new Coefficients(this, threshold, bleachFactor, maskedBleaching, bleaching);
 	}
 
 	int size(final int d) {

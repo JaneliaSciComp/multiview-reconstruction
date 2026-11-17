@@ -50,13 +50,15 @@ import net.imglib2.type.mask.Masked;
 import net.imglib2.util.Cast;
 import net.imglib2.view.Views;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.ViewExtent;
 
 /**
  * A {@link Source} that is transparent wherever another view's center is closer, so that BigDataViewer's
  * alpha-weighted projector shows every voxel from one view only, the way fusion with {@code CLOSEST_PIXEL_WINS}
  * picks it ({@code blk.Distance}): smallest squared distance, in fused coordinates, to the view's transformed
  * center, among the views whose interval contains the voxel. Fused coordinates are global coordinates with z
- * divided by the anisotropy factor, as with {@code --preserveAnisotropy}.
+ * divided by the anisotropy factor, as with {@code --preserveAnisotropy}. The interval and the center of a sheared
+ * (stage-scanned) view are those of its raw stack as it lies in its image (its extent), not of the zero-padded image.
  * <p>
  * Uses the registrations of the XML, so for a thin-plate-spline fusion the seams are where an affine fusion
  * would put them.
@@ -91,7 +93,7 @@ class ClosestViewSource< T, M extends Masked< T > & Type< M > > implements Sourc
 		final double zScale;
 		/** view center in fused coordinates, null if the view is missing */
 		final double[][] centers;
-		/** global to full-resolution local coordinates, row-packed */
+		/** global to full-resolution local coordinates (of the box that holds the data of the view), row-packed */
 		final double[][] toLocal;
 		final long[][] dims;
 		/** indices of the views whose bounding box overlaps this one's */
@@ -113,8 +115,11 @@ class ClosestViewSource< T, M extends Masked< T > & Type< M > > implements Sourc
 				if ( vd == null || !vd.isPresent() || reg == null )
 					continue;
 				reg.updateModel();
-				final AffineTransform3D model = reg.getModel();
-				dims[ i ] = vd.getViewSetup().getSize().dimensionsAsLongArray();
+				// where the view has data: its image; for a sheared view its raw stack as the integer shear places it
+				// in the image (the canvas), whose padding is no data and must not win a voxel
+				final ViewExtent extent = ViewExtent.of( vd.getViewSetup(), vd.getViewSetup().getSize() );
+				final AffineTransform3D model = extent.isImageBox() ? reg.getModel() : extent.boxToWorld( reg.getModel() );
+				dims[ i ] = extent.size().dimensionsAsLongArray();
 				toLocal[ i ] = model.inverse().getRowPackedCopy();
 
 				final double[] c = new double[ 3 ];

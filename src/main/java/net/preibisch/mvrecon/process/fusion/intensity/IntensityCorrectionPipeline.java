@@ -22,9 +22,6 @@
  */
 package net.preibisch.mvrecon.process.fusion.intensity;
 
-import static net.imglib2.util.Intervals.intersect;
-import static net.imglib2.util.Intervals.isEmpty;
-
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -47,20 +44,31 @@ import mpicbg.models.Model;
 import mpicbg.models.TranslationModel1D;
 import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.generic.sequence.BasicImgLoader;
+import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealInterval;
+import net.imglib2.type.numeric.RealType;
 import net.imglib2.util.Cast;
 import net.imglib2.util.Pair;
+import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.process.fusion.intensity.mpicbg.ScaleModel1D;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.ValidRegion;
 
 /**
  * Intensity correction of overlapping views: per-view thresholds, pairwise matching and the global solve for
  * per-view coefficients. {@link #compute} runs it in memory (GUI); BigStitcher-Spark's {@code match-intensities}
  * and {@code solve-intensities} run the same steps ({@link #viewLevels}, {@link #matchPair}, {@link #solve})
  * distributed, with the matches on disk in between.
+ * <p>
+ * Only valid pixels of a view are used ({@code ValidRegion}): for matching, for thresholds, backgrounds and medians.
+ * The image of a sheared (stage-scanned) view is its raw stack with every plane shifted by a whole number of pixels,
+ * padded with zeros (the canvas); the padding is not valid. Such a view takes part with its footprint, the raw stack
+ * as it lies in the world: its coefficient regions lie over the raw stack, which views overlap is decided by the
+ * footprints ({@link #footprints}, exactly: {@link #overlappingPairs(List, Map, Map)}), and an earlier view has
+ * bleached where its footprint is ({@link Bleaching}; {@link Parameters#maskedBleaching}).
  */
 public class IntensityCorrectionPipeline
 {
@@ -96,6 +104,14 @@ public class IntensityCorrectionPipeline
 		 * timepoint, earlier = lower setup id) is matched as v / (1 - bleachFactor)^n; 0 = no bleaching
 		 */
 		public double bleachFactor = 0;
+
+		/**
+		 * which voxels an earlier view has bleached (only with a {@link #bleachFactor}): false = those its footprint
+		 * covers, whether the earlier view is valid there or not; true = of those only the ones where the earlier view
+		 * is valid, i.e. its masks count (see {@link Bleaching}). Stored with the coefficients
+		 * ({@link Coefficients#maskedBleaching()}), because fusion and preview count again.
+		 */
+		public boolean maskedBleaching = false;
 
 		/**
 		 * weight of the pull of every view toward a common level (the median of the views' foreground medians), scaled
@@ -179,7 +195,7 @@ public class IntensityCorrectionPipeline
 			return "method=" + method + " numCoefficients=" + Arrays.toString( numCoefficients ) + " renderScale=" + renderScale
 					+ " minThreshold=" + ( threshold == Threshold.FIXED ? minIntensity : threshold ) + " maxThreshold=" + maxIntensity
 					+ " model=" + model + "+" + regularization1 + "(" + lambda1 + ")+" + regularization2 + "(" + lambda2 + ")"
-					+ " bleachFactor=" + bleachFactor;
+					+ " bleachFactor=" + bleachFactor + ( maskedBleaching ? " maskedBleaching=true" : "" );
 		}
 
 		/** @return the bleach factor recorded by {@link #toString()}, 0 if there is none */
@@ -187,6 +203,12 @@ public class IntensityCorrectionPipeline
 		{
 			final java.util.regex.Matcher m = java.util.regex.Pattern.compile( "bleachFactor=([-+0-9.eE]+)" ).matcher( recorded );
 			return m.find() ? Double.parseDouble( m.group( 1 ) ) : 0;
+		}
+
+		/** @return {@link #maskedBleaching} as recorded by {@link #toString()}, false if it is not recorded */
+		public static boolean maskedBleaching( final String recorded )
+		{
+			return java.util.regex.Pattern.compile( "maskedBleaching=true\\b" ).matcher( recorded ).find();
 		}
 
 		private static Model< ? > createModel( final String name )
@@ -208,6 +230,10 @@ public class IntensityCorrectionPipeline
 		}
 	}
 
+	/**
+	 * The bounding boxes of the views in world coordinates: of their footprints ({@link IntensityCorrection#getBounds};
+	 * for a sheared view of its raw stack as it lies in the world, not of its zero-padded image).
+	 */
 	public static Map< ViewId, RealInterval > bounds( final AbstractSpimData< ? > data, final List< ? extends ViewId > views )
 	{
 		final Map< ViewId, RealInterval > bounds = new HashMap<>();
@@ -215,13 +241,40 @@ public class IntensityCorrectionPipeline
 		return bounds;
 	}
 
+	/**
+	 * The footprints of the views in world coordinates, whose bounding boxes {@link #bounds} gives: per view the 8
+	 * corners of a parallelepiped ({@link IntensityCorrection#getFootprint}), for the exact overlap test of
+	 * {@link #overlappingPairs(List, Map, Map)} and {@link #bleachers(List, Map, Map, double)}.
+	 */
+	public static Map< ViewId, double[][] > footprints( final AbstractSpimData< ? > data, final List< ? extends ViewId > views )
+	{
+		final Map< ViewId, double[][] > footprints = new HashMap<>();
+		views.forEach( v -> footprints.put( v, IntensityCorrection.getFootprint( data, v ) ) );
+		return footprints;
+	}
+
 	/** all pairs of {@code views} whose bounds overlap */
 	public static List< ViewId[] > overlappingPairs( final List< ? extends ViewId > views, final Map< ViewId, RealInterval > bounds )
+	{
+		return overlappingPairs( views, bounds, null );
+	}
+
+	/**
+	 * All pairs of {@code views} that overlap: their bounds intersect and, if {@code footprints} are given, so do the
+	 * footprints themselves ({@link IntensityCorrection#overlap}). The exact test only removes pairs of rotated,
+	 * affine-registered or sheared views whose bounding boxes intersect while the views do not; the pairs of views that
+	 * differ by translations and scalings are those of the bounding boxes.
+	 *
+	 * @param footprints see {@link #footprints}, null to test the bounding boxes only
+	 */
+	public static List< ViewId[] > overlappingPairs( final List< ? extends ViewId > views, final Map< ViewId, RealInterval > bounds, final Map< ViewId, double[][] > footprints )
 	{
 		final List< ViewId[] > pairs = new ArrayList<>();
 		for ( int i = 0; i < views.size(); ++i )
 			for ( int j = i + 1; j < views.size(); ++j )
-				if ( !isEmpty( intersect( bounds.get( views.get( i ) ), bounds.get( views.get( j ) ) ) ) )
+				if ( IntensityCorrection.overlap(
+						bounds.get( views.get( i ) ), footprints == null ? null : footprints.get( views.get( i ) ),
+						bounds.get( views.get( j ) ), footprints == null ? null : footprints.get( views.get( j ) ) ) )
 					pairs.add( new ViewId[] { views.get( i ), views.get( j ) } );
 		return pairs;
 	}
@@ -232,12 +285,24 @@ public class IntensityCorrectionPipeline
 	 */
 	public static Map< ViewId, List< ViewId > > bleachers( final List< ? extends ViewId > views, final Map< ViewId, RealInterval > bounds, final double bleachFactor )
 	{
+		return bleachers( views, bounds, null, bleachFactor );
+	}
+
+	/**
+	 * Per view, the earlier views (same timepoint, lower setup id = acquired before) that overlap it, for unbleaching;
+	 * empty if there is no bleaching. Bleaching across timepoints is not modelled.
+	 *
+	 * @param footprints see {@link #footprints}, null to test the bounding boxes only (the matching then asks earlier
+	 *            views that cannot have bleached the view; the result is the same)
+	 */
+	public static Map< ViewId, List< ViewId > > bleachers( final List< ? extends ViewId > views, final Map< ViewId, RealInterval > bounds, final Map< ViewId, double[][] > footprints, final double bleachFactor )
+	{
 		final Map< ViewId, List< ViewId > > bleachers = new HashMap<>();
 		if ( bleachFactor > 0 )
 			views.stream().collect( Collectors.groupingBy( ViewId::getTimePointId ) ).values().forEach( v -> {
 				final List< ViewId > ordered = new ArrayList<>( v );
 				ordered.sort( Comparator.comparingInt( ViewId::getViewSetupId ) );
-				bleachers.putAll( IntensityCorrection.getPotentialBleachers( ordered, bounds ) );
+				bleachers.putAll( IntensityCorrection.getPotentialBleachers( ordered, bounds, footprints ) );
 			} );
 		return bleachers;
 	}
@@ -245,22 +310,50 @@ public class IntensityCorrectionPipeline
 	/**
 	 * Threshold (LI / OTSU, 1 if the view is constant at this scale) and background level (a low percentile) of one
 	 * view, both from the same stored resolution level, at most {@code 1 / renderScale} downsampled.
+	 * <p>
+	 * The image loader does not know which pixels of a view are valid; use {@link #viewLevels(AbstractSpimData, ViewId,
+	 * Parameters)} where the dataset is at hand. Here a sheared view is read from the loader of its raw stacks (the
+	 * same values without the zero padding of its image).
 	 *
-	 * @return { threshold, background }
+	 * @return { threshold, background, median of the foreground }
 	 */
 	public static double[] viewLevels( final BasicImgLoader imgLoader, final ViewId view, final Parameters p )
 	{
-		final AutoThreshold.Method method = p.threshold == Threshold.LI ? AutoThreshold.Method.LI : AutoThreshold.Method.OTSU;
 		final long downsampling = Math.max( 1, Math.round( 1.0 / p.renderScale ) );
-		final Pair< RandomAccessibleInterval< ? >, Long > img = AutoThreshold.openForHistogram( imgLoader, view, downsampling );
-		final double t = AutoThreshold.compute( method, Cast.unchecked( img.getA() ) );
+		final Pair< RandomAccessibleInterval< ? >, Long > img = AutoThreshold.openForHistogram( valuesLoader( imgLoader, view ), view, downsampling );
+		return levelsOf( Cast.unchecked( Views.iterable( img.getA() ) ), view, p );
+	}
+
+	/** the image loader to read the values of a view from: for a sheared view the loader of its raw stacks */
+	private static BasicImgLoader valuesLoader( final BasicImgLoader imgLoader, final ViewId view )
+	{
+		return imgLoader instanceof ImgLoader ? ValidRegion.valuesLoader( ( ImgLoader ) imgLoader, view ) : imgLoader;
+	}
+
+	/**
+	 * Threshold (LI / OTSU, 1 if the view is constant at this scale), background level (a low percentile) and
+	 * foreground median of one view, all from the valid pixels ({@link AutoThreshold#valuesForHistogram}) of the same
+	 * stored resolution level, at most {@code 1 / renderScale} downsampled.
+	 *
+	 * @return { threshold, background, median of the foreground }
+	 */
+	public static double[] viewLevels( final AbstractSpimData< ? > data, final ViewId view, final Parameters p )
+	{
+		final long downsampling = Math.max( 1, Math.round( 1.0 / p.renderScale ) );
+		return levelsOf( Cast.unchecked( AutoThreshold.valuesForHistogram( data, view, downsampling ) ), view, p );
+	}
+
+	private static < T extends RealType< T > > double[] levelsOf( final Iterable< T > values, final ViewId view, final Parameters p )
+	{
+		final AutoThreshold.Method method = p.threshold == Threshold.LI ? AutoThreshold.Method.LI : AutoThreshold.Method.OTSU;
+		final double t = AutoThreshold.computeFromValues( method, values );
 		if ( Double.isNaN( t ) )
 			IOFunctions.println( "WARNING: " + Group.pvid( view ) + " is constant at this scale, " + method + " threshold undefined, using 1." );
 		final double threshold = Double.isNaN( t ) ? 1.0 : t;
 		return new double[] {
 				threshold,
-				IntensityThresholds.percentile( Cast.unchecked( img.getA() ), IntensityThresholds.BACKGROUND_PERCENTILE ),
-				IntensityThresholds.medianAbove( Cast.unchecked( img.getA() ), threshold ) };
+				IntensityThresholds.percentileOfValues( values, IntensityThresholds.BACKGROUND_PERCENTILE ),
+				IntensityThresholds.medianAboveOfValues( values, threshold ) };
 	}
 
 	/**
@@ -283,7 +376,7 @@ public class IntensityCorrectionPipeline
 		{
 			final Map< ViewId, List< ViewId > > b = bleachers == null ? Collections.emptyMap() : bleachers;
 			return IntensityCorrection.matchMedians( data, view1, b.getOrDefault( view1, Collections.emptyList() ), view2,
-					b.getOrDefault( view2, Collections.emptyList() ), UnbleachFunction.bleachFactor( p.bleachFactor ), p.renderScale,
+					b.getOrDefault( view2, Collections.emptyList() ), UnbleachFunction.bleachFactor( p.bleachFactor ), p.maskedBleaching, p.renderScale,
 					p.numCoefficients, minIntensity, p.maxIntensity, p.minNumCandidates );
 		}
 
@@ -293,9 +386,9 @@ public class IntensityCorrectionPipeline
 			final List< ViewId > b2 = bleachers.getOrDefault( view2, Collections.emptyList() );
 			final UnbleachFunction unbleach = UnbleachFunction.bleachFactor( p.bleachFactor );
 			return p.method == Method.RANSAC
-					? IntensityCorrection.matchRansac( data, view1, b1, view2, b2, unbleach, p.renderScale, p.numCoefficients,
+					? IntensityCorrection.matchRansac( data, view1, b1, view2, b2, unbleach, p.maskedBleaching, p.renderScale, p.numCoefficients,
 							minIntensity, p.maxIntensity, p.minNumCandidates, p.createModel(), p.ransacIterations, p.maxEpsilon, p.minInlierRatio, p.minNumInliers, p.maxTrust )
-					: IntensityCorrection.matchHistograms( data, view1, b1, view2, b2, unbleach, p.renderScale, p.numCoefficients,
+					: IntensityCorrection.matchHistograms( data, view1, b1, view2, b2, unbleach, p.maskedBleaching, p.renderScale, p.numCoefficients,
 							minIntensity, p.maxIntensity, p.minNumCandidates, p.createModel(), p.numBins );
 		}
 
@@ -354,7 +447,7 @@ public class IntensityCorrectionPipeline
 
 		coefficients.replaceAll( ( v, c ) -> {
 			Coefficients r = thresholds != null && thresholds.containsKey( v ) ? c.withThreshold( thresholds.get( v ) ) : c;
-			return p.bleachFactor > 0 ? r.withBleachFactor( p.bleachFactor ) : r;
+			return p.bleachFactor > 0 ? r.withBleachFactor( p.bleachFactor ).withMaskedBleaching( p.maskedBleaching ) : r;
 		} );
 		return coefficients;
 	}
@@ -369,13 +462,15 @@ public class IntensityCorrectionPipeline
 		p.validate();
 		IOFunctions.println( new Date() + ": Intensity correction: " + p );
 
+		// which views overlap: their footprints (for a sheared view its raw stack, not its padded image), exactly
 		final Map< ViewId, RealInterval > bounds = bounds( data, views );
-		final List< ViewId[] > pairs = overlappingPairs( views, bounds );
+		final Map< ViewId, double[][] > footprints = footprints( data, views );
+		final List< ViewId[] > pairs = overlappingPairs( views, bounds, footprints );
 		IOFunctions.println( new Date() + ": " + pairs.size() + " overlapping pairs of " + views.size() + " views." );
 		if ( pairs.isEmpty() )
 			return new HashMap<>();
 
-		final Map< ViewId, List< ViewId > > bleachers = bleachers( views, bounds, p.bleachFactor );
+		final Map< ViewId, List< ViewId > > bleachers = bleachers( views, bounds, footprints, p.bleachFactor );
 
 		final ForkJoinPool pool = new ForkJoinPool( Math.max( 1, numThreads ) );
 		try
@@ -389,8 +484,7 @@ public class IntensityCorrectionPipeline
 				{
 					final long downsampling = Math.max( 1, Math.round( 1.0 / p.renderScale ) );
 					pool.submit( () -> pairs.stream().flatMap( Stream::of ).distinct().collect( Collectors.toList() ).parallelStream().forEach( v -> {
-						final double m = IntensityThresholds.medianAbove( Cast.unchecked( AutoThreshold.openForHistogram(
-								data.getSequenceDescription().getImgLoader(), v, downsampling ).getA() ), p.minIntensity );
+						final double m = IntensityThresholds.medianAboveOfValues( Cast.unchecked( AutoThreshold.valuesForHistogram( data, v, downsampling ) ), p.minIntensity );
 						if ( Double.isFinite( m ) )
 							medians.put( v, m );
 					} ) ).get();
@@ -403,7 +497,7 @@ public class IntensityCorrectionPipeline
 				thresholds = new ConcurrentHashMap<>();
 				backgrounds = new ConcurrentHashMap<>();
 				pool.submit( () -> toThreshold.parallelStream().forEach( v -> {
-					final double[] levels = viewLevels( data.getSequenceDescription().getImgLoader(), v, p );
+					final double[] levels = viewLevels( data, v, p );
 					thresholds.put( v, levels[ 0 ] );
 					backgrounds.put( v, levels[ 1 ] );
 					if ( Double.isFinite( levels[ 2 ] ) )

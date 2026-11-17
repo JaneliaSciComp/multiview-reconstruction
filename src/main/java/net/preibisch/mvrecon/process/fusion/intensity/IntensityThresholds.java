@@ -185,9 +185,18 @@ public class IntensityThresholds
 	 */
 	public static < T extends RealType< T > > double percentile( final RandomAccessibleInterval< T > img, final double percentile )
 	{
+		return percentileOfValues( Views.iterable( img ), percentile );
+	}
+
+	/**
+	 * {@link #percentile(RandomAccessibleInterval, double)} of values that are not the pixels of an image, e.g. the
+	 * valid pixels of a view ({@link AutoThreshold#valuesForHistogram}); NaN if there are none.
+	 */
+	public static < T extends RealType< T > > double percentileOfValues( final Iterable< T > values, final double percentile )
+	{
 		final long[] counts = new long[ 65536 ];
 		long n = 0;
-		for ( final T t : Views.iterable( img ) )
+		for ( final T t : values )
 		{
 			++counts[ ( int ) Math.max( 0, Math.min( 65535, Math.round( t.getRealDouble() ) ) ) ];
 			++n;
@@ -206,9 +215,18 @@ public class IntensityThresholds
 	/** The median of the voxels of {@code img} above {@code threshold}, from the same exact histogram, NaN if there are none. */
 	public static < T extends RealType< T > > double medianAbove( final RandomAccessibleInterval< T > img, final double threshold )
 	{
+		return medianAboveOfValues( Views.iterable( img ), threshold );
+	}
+
+	/**
+	 * {@link #medianAbove(RandomAccessibleInterval, double)} of values that are not the pixels of an image, e.g. the
+	 * valid pixels of a view ({@link AutoThreshold#valuesForHistogram}).
+	 */
+	public static < T extends RealType< T > > double medianAboveOfValues( final Iterable< T > values, final double threshold )
+	{
 		final long[] counts = new long[ 65536 ];
 		long n = 0;
-		for ( final T t : Views.iterable( img ) )
+		for ( final T t : values )
 		{
 			final double v = t.getRealDouble();
 			if ( v > threshold )

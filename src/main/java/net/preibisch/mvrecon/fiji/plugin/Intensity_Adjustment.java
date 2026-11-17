@@ -86,6 +86,8 @@ public class Intensity_Adjustment implements PlugIn
 	public static double defaultMinSignal = DEFAULTS.minSignal;
 	public static double defaultBackgroundWeight = DEFAULTS.backgroundWeight;
 	public static double defaultBleachFactor = DEFAULTS.bleachFactor;
+	/** earlier views bleach only where they are valid (their masks count); off: wherever their footprint is */
+	public static boolean defaultMaskedBleaching = DEFAULTS.maskedBleaching;
 	public static double defaultEquilibration = 0.3;
 
 	private static final String[] thresholdChoices = { "Fixed minimum intensity", "LI (per view)", "OTSU (per view)" };
@@ -187,6 +189,7 @@ public class Intensity_Adjustment implements PlugIn
 		gd.addNumericField( "Minimal_number_of_overlapping_pixels", defaultMinNumCandidates, 0 );
 		gd.addNumericField( "Maximum_intensity (0 = no limit)", defaultMaxIntensity, 1 );
 		gd.addNumericField( "Bleach_factor (intensity lost per earlier exposure, views acquired in setup id order; 0 = off)", defaultBleachFactor, 3 );
+		gd.addCheckbox( "Masked_bleaching (earlier views bleach only where they are valid, i.e. their masks count; off = their whole footprint)", defaultMaskedBleaching );
 
 		gd.addMessage( "" );
 		final int m = medianModelShown[ 0 ] ? defaultMedianModel : defaultModel;
@@ -303,6 +306,7 @@ public class Intensity_Adjustment implements PlugIn
 		defaultMaxIntensity = gd.getNextNumber();
 		p.maxIntensity = defaultMaxIntensity > 0 ? defaultMaxIntensity : Double.NaN;
 		p.bleachFactor = defaultBleachFactor = gd.getNextNumber();
+		p.maskedBleaching = defaultMaskedBleaching = gd.getNextBoolean();
 		final int modelIndex = gd.getNextChoiceIndex();
 		if ( p.method == Method.MEDIAN )
 			defaultMedianModel = modelIndex;

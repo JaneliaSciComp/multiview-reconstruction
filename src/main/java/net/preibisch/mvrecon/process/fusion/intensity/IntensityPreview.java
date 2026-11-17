@@ -74,6 +74,8 @@ import net.imglib2.type.numeric.ARGBType;
 import net.imglib2.type.numeric.NumericType;
 import net.imglib2.util.Cast;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
+import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 
 /**
@@ -279,15 +281,19 @@ public class IntensityPreview
 			sourceToGlobal.concatenate( raw.getMipmapTransforms()[ level ] );
 
 			// coefficients matched on unbleached intensities apply to unbleached intensities: undo the bleaching of
-			// each voxel by the earlier views first
+			// each voxel by the earlier views first (counted as the matching counted it, see Bleaching)
 			final Coefficients coefficients = stored == null
 					? IntensityCorrectionViewer.IDENTITY
-					: stored.withBleaching( Bleaching.of( spimData, new ViewId( timepointId, setupId ), sourceToGlobal, stored.bleachFactor() ) );
+					: stored.withBleaching( Bleaching.of( spimData, new ViewId( timepointId, setupId ), sourceToGlobal, stored.bleachFactor(), stored.maskedBleaching() ) );
 			final ClosestViewSource.Geometry geometry = layout.geometry( t );
 			final int index = setupIndex.get( setupId );
 
+			// the image of a sheared view is the canvas of the level; its coefficients lie over the raw stack
+			final ShearGeometry.Level shearLevel = ShearedViews.level(
+					spimData.getSequenceDescription().getViewSetups().get( setupId ), raw.getMipmapResolutions()[ level ], image );
+
 			final BlockSupplier< T > supplier = BlockSupplier.of( image )
-					.andThen( FastLinearIntensityMap.linearIntensityMap( coefficients, image ) )
+					.andThen( FastLinearIntensityMap.linearIntensityMap( coefficients, image, shearLevel ) )
 					.threadSafe();
 
 			final CellLoader< T > loader = cell -> {
