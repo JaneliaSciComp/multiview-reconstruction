@@ -876,8 +876,9 @@ public class TestShearPipeline
 				anisotropyZ = anisotropy;
 				minIntensity = maxIntensity = Double.NaN;
 
-				// an initial blur below the scale of the beads (their response is largest at sigma 1.6, the dialog's
-				// initial blur, where they would be no extremum in scale), the steps and octaves of the dialog, and a
+				// an initial blur below the scale of the beads (their response is largest at sigma 1.19 to 1.41, below the
+				// dialog's initial blur of 1.6, from which on they are no extremum in scale: measured on these tiles and on
+				// the same specimen as ordinary tiles alike), the steps and octaves of the dialog, and a
 				// threshold between the beads (0.3 to 0.75) and the blobs that several beads form at coarser scales (up to 0.15)
 				sigma = 1.0;
 				threshold = 0.2;
