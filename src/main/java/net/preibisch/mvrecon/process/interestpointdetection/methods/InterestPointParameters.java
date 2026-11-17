@@ -26,6 +26,7 @@ import java.util.Collection;
 
 import mpicbg.spim.data.sequence.ImgLoader;
 import mpicbg.spim.data.sequence.ViewDescription;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.process.interestpointdetection.DetectionRegions;
 import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 
@@ -53,6 +54,13 @@ public class InterestPointParameters
 	 * The points are the same.
 	 */
 	public int slabPlanes = DetectionRegions.defaultSlabPlanes;
+
+	/**
+	 * the masks of the dataset (SpimData2.getViewMasks(): stored masks and box sets, one mask per view): a view that
+	 * has a mask is detected inside it, no interest points are found where the view is not valid (ValidRegion.of);
+	 * null = no masks, as for a dataset that has none
+	 */
+	public ViewMasks masks = null;
 
 	public InterestPointParameters() {}
 

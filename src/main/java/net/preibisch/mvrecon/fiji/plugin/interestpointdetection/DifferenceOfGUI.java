@@ -69,6 +69,7 @@ import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
 import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointFilter;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
@@ -79,6 +80,7 @@ import net.preibisch.mvrecon.process.interestpointdetection.OverlappingRegions;
 import net.preibisch.mvrecon.process.export.DisplayImage;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.blk.MaskedViews;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
@@ -397,6 +399,7 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 			pooled = NoiseFloor.estimate(
 					spimData.getSequenceDescription().getImgLoader(),
 					NoiseFloor.presentViews( spimData, viewIdsToProcess ),
+					spimData.getViewMasks(),
 					ds,
 					sigma,
 					LaPlaceFunctions.computeK( steps ),
@@ -977,8 +980,8 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 		{
 			// the preview needs a range when the user did not provide one: approximate it from this view, but the
 			// fields stay NaN so that the detection computes the range of every view itself
-			// (from the valid pixels of a sheared view, whose image is a zero-padded canvas)
-			final ValidRegion valid = ValidRegion.of( viewDescription, opened );
+			// (from the valid pixels of a sheared view, whose image is a zero-padded canvas, and of a view with a mask)
+			final ValidRegion valid = ValidRegion.of( viewDescription, opened, spimData.getViewMasks() );
 			final double[] minmax = valid.isEverything() ? FusionTools.minMaxApprox1( img ) : BinaryMask.minMaxApprox( img, valid, new Random( 3535 ), 1000 );
 			min = minmax[ 0 ];
 			max = minmax[ 1 ];
@@ -1199,6 +1202,9 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 
 		final int[] blockSize = new int[] { DisplayImage.defaultBlocksizePrecomputeX, DisplayImage.defaultBlocksizePrecomputeY, DisplayImage.defaultBlocksizePrecomputeZ };
 
+		// views with masks are fused inside their masks, without blending (MaskedViews)
+		final ViewMasks masks = spimData.getViewMasks();
+
 		final BlockSupplier< FloatType > fused =
 				BlkAffineFusion.init(
 						null,
@@ -1206,10 +1212,12 @@ public abstract class DifferenceOfGUI extends InterestPointDetectionGUI
 						views,
 						registrations,
 						viewDescriptions,
-						FusionType.AVG_BLEND,
+						MaskedViews.dialogDefault( FusionType.AVG_BLEND, MaskedViews.anyMask( masks, views ) ),
 						Double.NaN,
+						null,
 						DisplayFusedImagesPopup.defaultInterpolation,
 						null,
+						masks,
 						bb,
 						new FloatType(),
 						blockSize );

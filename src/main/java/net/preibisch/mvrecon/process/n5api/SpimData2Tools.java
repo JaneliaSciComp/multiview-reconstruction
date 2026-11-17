@@ -81,6 +81,7 @@ import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.StitchingResults;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
@@ -272,6 +273,9 @@ public class SpimData2Tools
 							existingSpimData.getPointSpreadFunctions(),
 							existingSpimData.getStitchingResults(),
 							existingSpimData.getIntensityAdjustments() );
+
+			// the masks of the views that exist already stay with them
+			spimDataNew.setViewMasks( existingSpimData.getViewMasks() );
 
 			// we are overwriting it
 			new XmlIoSpimData2().save( spimDataNew, xmlOutPathURI );//existingSpimData.getBasePathURI() );
@@ -561,7 +565,8 @@ public class SpimData2Tools
 	 * Reduces a given SpimData2 to the subset of timepoints and viewsetups as selected by the user,
 	 * including the original imgloader and changing the base path (you still need to save to materialize the returned object!)
 	 *
-	 * Note: PSF's will be lost.
+	 * Note: PSF's will be lost. The masks of the views that are kept are carried along (saving to a new base path copies
+	 * the stored masks there).
 	 *
 	 * @param oldSpimData - the original SpimData
 	 * @param viewIds - the views to keep
@@ -665,6 +670,12 @@ public class SpimData2Tools
 		// preserve the action history across the resave-reduce so the new XML keeps the provenance
 		newSpimData.setActionHistory( oldSpimData.getActionHistory() );
 		newSpimData.setDisplaySettings( oldSpimData.getDisplaySettings() );
+
+		// the masks of the views that are kept (a copy that remembers where the stored masks are: saving the reduced
+		// dataset to another location copies them there, see MaskTools.save)
+		final ViewMasks masks = oldSpimData.getViewMasks().copy();
+		masks.retain( views );
+		newSpimData.setViewMasks( masks );
 
 		return newSpimData;
 	}

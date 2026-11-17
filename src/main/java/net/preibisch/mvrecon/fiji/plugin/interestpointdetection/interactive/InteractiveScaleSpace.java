@@ -444,8 +444,8 @@ public class InteractiveScaleSpace
 		this.img = toFloat( input.img );
 		this.mipmapTransform = input.mipmapTransform;
 
-		// the valid region of the opened view (a sheared view), null = everything: as the detection uses it
-		final ValidRegion valid = ValidRegion.of( session.vd, input );
+		// the valid region of the opened view (a sheared view, a view with a mask), null = everything: as the detection uses it
+		final ValidRegion valid = ValidRegion.of( session.vd, input, session.data.getViewMasks() );
 		this.mask = ValidRegion.detectionMask( valid );
 
 		this.p = new ScaleSpaceParameters( session.base );

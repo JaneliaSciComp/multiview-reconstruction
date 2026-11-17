@@ -92,8 +92,9 @@ public class ScaleSpace
 	 * DoGScaleSpace.computeDoGScaleSpace runs on the entire view, the detections are mapped
 	 * (positions and sigma) to full resolution with the mipmap transform. A failing view is logged and skipped.
 	 * p.scaleSpace is mutated per view (intensity range, anisotropy). A view with a valid region (ValidRegion.of: a
-	 * sheared view, whose image is a zero-padded canvas) is detected with its mask and its intensity range is the one
-	 * of its valid pixels, see DoGScaleSpace.computeDoGScaleSpace; for every other view nothing changes.
+	 * sheared view, whose image is a zero-padded canvas, or a view that has a mask in p.masks) is detected with its
+	 * mask and its intensity range is the one of its valid pixels, see DoGScaleSpace.computeDoGScaleSpace; for every
+	 * other view nothing changes.
 	 *
 	 * @param interestPoints - the map the detections are added to, one list per view
 	 * @param p - the parameters (views, loader, starting resolution, anisotropy, intensity range, limit, the scale space)
@@ -203,12 +204,12 @@ public class ScaleSpace
 
 				final Pair< RandomAccessibleInterval, AffineTransform3D > input = new ValuePair<>( opened.img, opened.mipmapTransform );
 
-				// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared
-				final ValidRegion valid = ValidRegion.of( vd, opened );
+				// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared or has a mask
+				final ValidRegion valid = ValidRegion.of( vd, opened, p.masks );
 				final RandomAccessible mask = ValidRegion.detectionMask( valid );
 
 				if ( mask != null )
-					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " is detected inside its valid region only (a sheared view: the footprint of the raw stack in the image)" );
+					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " is detected inside its valid region only (" + ValidRegion.describe( vd, p.masks ) + ")" );
 
 				// a view whose mask has no valid pixel gets no points
 				boolean noValidPixel = false;

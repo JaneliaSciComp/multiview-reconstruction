@@ -64,6 +64,7 @@ import net.preibisch.mvrecon.process.export.ImgExport;
 import net.preibisch.mvrecon.process.export.OpenSeaDragon;
 import net.preibisch.mvrecon.process.export.Save3dTIFF;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.fusion.blk.MaskedViews;
 import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
@@ -333,7 +334,15 @@ public class FusionGUI implements FusionExportInterface
 
 		// sheared (stage-scanned) views: "deepest inside" is preselected, see ShearedViews for what else differs
 		final boolean sheared = ShearedViews.anySheared( views, spimData.getSequenceDescription().getViewDescriptions() );
-		final int fusionTypeDefault = sheared ? defaultFusionTypeSheared : defaultFusionType;
+		final int fusionTypeUsual = sheared ? defaultFusionTypeSheared : defaultFusionType;
+
+		// views with masks (stored masks, box sets): blending towards the edge of a mask is not available yet, so a
+		// blended default falls back to the plain average, with a message; see MaskedViews
+		final boolean masked = MaskedViews.anyMask( spimData.getViewMasks(), views );
+		final int fusionTypeDefault = MaskedViews.dialogDefault( FusionType.values()[ fusionTypeUsual ], masked ).ordinal();
+
+		if ( fusionTypeDefault != fusionTypeUsual )
+			IOFunctions.println( MaskedViews.fallbackMessage( FusionType.values()[ fusionTypeUsual ], FusionType.values()[ fusionTypeDefault ] ) );
 
 		final GenericDialog gd = new GenericDialog( "Image Fusion" );
 		Label label1 = null, label2 = null;
@@ -462,6 +471,21 @@ public class FusionGUI implements FusionExportInterface
 		splittingType = defaultSplittingType = gd.getNextChoiceIndex();
 		imgExport = defaultImgExportAlgorithm = gd.getNextChoiceIndex();
 
+		if ( masked )
+		{
+			// a type that is not available for views with masks was chosen explicitly: an error
+			final String refused = MaskedViews.refusal( getFusionType() );
+
+			if ( refused != null )
+			{
+				IOFunctions.println( refused );
+				return false;
+			}
+		}
+
+		// the fallback for views with masks does not become the default of other datasets
+		final boolean keepDefault = fusionTypeDefault != fusionTypeUsual && fusionType == fusionTypeDefault;
+
 		if ( sheared )
 		{
 			// the warnings about sheared views are logged once per fusion run
@@ -478,9 +502,10 @@ public class FusionGUI implements FusionExportInterface
 			if ( getFusionType() == FusionType.CLOSEST_PIXEL_WINS )
 				ShearedViews.warnOnce( ShearedViews.closestPixelWinsWarning );
 
-			defaultFusionTypeSheared = fusionType;
+			if ( !keepDefault )
+				defaultFusionTypeSheared = fusionType;
 		}
-		else
+		else if ( !keepDefault )
 		{
 			defaultFusionType = fusionType;
 		}

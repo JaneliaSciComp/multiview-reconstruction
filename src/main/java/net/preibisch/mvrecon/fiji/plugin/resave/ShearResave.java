@@ -633,6 +633,11 @@ public class ShearResave
 		result.setDisplaySettings( data.getDisplaySettings() );
 		result.gridMoveRequested = data.gridMoveRequested;
 
+		// masks are defined on the stored image of a view, the raw stack, which stays what it is when the view
+		// becomes sheared: they are carried over as they are (the affine of a box that was drawn in world coordinates
+		// keeps describing the same raw pixels)
+		result.setViewMasks( data.getViewMasks() );
+
 		return result;
 	}
 

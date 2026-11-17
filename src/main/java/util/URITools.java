@@ -266,6 +266,7 @@ public class URITools
 			}
 
 			XmlIoSpimData2.saveIntensityAdjustments( data );
+			XmlIoSpimData2.saveViewMasks( data );
 
 			try
 			{

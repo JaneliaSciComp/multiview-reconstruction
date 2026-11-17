@@ -52,10 +52,12 @@ import net.preibisch.mvrecon.fiji.plugin.util.MouseOverPopUpStateChanger.StateCh
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.ExplorerWindow;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools.ImgDataType;
 import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.blk.MaskedViews;
 import net.preibisch.mvrecon.process.fusion.blk.ShearedViews;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
@@ -224,6 +226,14 @@ public class DisplayFusedImagesPopup extends JMenu implements ExplorerWindowSeta
 					// what the fusion has to say about sheared views is logged once per run, and each display is a run
 					ShearedViews.resetWarnings();
 
+					// views with masks are fused inside their masks; blending towards the edge of a mask is not available
+					// yet, so for them the plain average is displayed instead (MaskedViews)
+					final ViewMasks masks = spimData instanceof SpimData2 ? ( ( SpimData2 ) spimData ).getViewMasks() : null;
+					final FusionType fusionType = MaskedViews.dialogDefault( defaultFusionType, MaskedViews.anyMask( masks, views ) );
+
+					if ( fusionType != defaultFusionType )
+						IOFunctions.println( MaskedViews.fallbackMessage( defaultFusionType, fusionType ) );
+
 					// same block-based fusion as Image Fusion (overlap is pre-filtered once, not per block)
 					final BlockSupplier<FloatType> fused = BlkAffineFusion.init(
 							null,
@@ -231,10 +241,12 @@ public class DisplayFusedImagesPopup extends JMenu implements ExplorerWindowSeta
 							views,
 							registrations,
 							spimData.getSequenceDescription().getViewDescriptions(),
-							defaultFusionType, // blending
+							fusionType, // blending, unless views have masks
 							Double.NaN,
+							null, // no fusion order
 							defaultInterpolation, // linear interpolatio
 							intensity,
+							masks,
 							bbDS,
 							new FloatType(),
 							new DisplayImage().blocksize() );

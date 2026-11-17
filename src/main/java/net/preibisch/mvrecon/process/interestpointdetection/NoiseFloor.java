@@ -55,6 +55,7 @@ import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointFilter;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.interestpointdetection.methods.dog.DoGImgLib2;
@@ -662,14 +663,38 @@ public class NoiseFloor
 	}
 
 	/**
+	 * As below, for a dataset without masks.
+	 */
+	public static Pooled estimate(
+			final ImgLoader imgloader,
+			final Collection< ViewDescription > views,
+			final long[] downsampling,
+			final double sigma,
+			final double k,
+			final BiFunction< ViewDescription, AffineTransform3D, double[] > anisotropy,
+			final double minIntensity,
+			final double maxIntensity,
+			final Map< ViewId, double[] > rangeCache,
+			final int numBlocks,
+			final int[] blockSize,
+			final long seed,
+			final ExecutorService service )
+	{
+		return estimate( imgloader, views, null, downsampling, sigma, k, anisotropy, minIntensity, maxIntensity, rangeCache, numBlocks, blockSize, seed, service );
+	}
+
+	/**
 	 * As above with a cache of the intensity ranges of the views (keyed by view id, filled when a view's own range has to be
 	 * computed, which is a full pass over the view): the previews estimate again at every sigma, the ranges do not change
 	 *
+	 * @param masks - the masks of the dataset (SpimData2.getViewMasks()), null = none: a view that has a mask is estimated
+	 * 		inside its mask, as it is detected
 	 * @param rangeCache - { min, max } per view at this downsampling, read and filled when no range is given; null = no cache
 	 */
 	public static Pooled estimate(
 			final ImgLoader imgloader,
 			final Collection< ViewDescription > views,
+			final ViewMasks masks,
 			final long[] downsampling,
 			final double sigma,
 			final double k,
@@ -697,8 +722,8 @@ public class NoiseFloor
 			@SuppressWarnings( "rawtypes" )
 			final RandomAccessibleInterval image = input.getA();
 
-			// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared
-			final ValidRegion valid = ValidRegion.of( vd, opened );
+			// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared or has a mask
+			final ValidRegion valid = ValidRegion.of( vd, opened, masks );
 
 			final ViewId viewId = new ViewId( vd.getTimePointId(), vd.getViewSetupId() );
 			final double min, max;

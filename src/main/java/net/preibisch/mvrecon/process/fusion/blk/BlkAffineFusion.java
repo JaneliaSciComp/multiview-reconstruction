@@ -60,6 +60,7 @@ import net.imglib2.view.IntervalView;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
@@ -67,6 +68,8 @@ import net.preibisch.mvrecon.process.fusion.intensity.Coefficients;
 import net.preibisch.mvrecon.process.fusion.intensity.FastLinearIntensityMap;
 import net.preibisch.mvrecon.process.fusion.lazy.LazyFusionTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
+import net.preibisch.mvrecon.process.validregion.BinaryMask;
+import net.preibisch.mvrecon.process.validregion.ViewMaskRegion;
 
 public class BlkAffineFusion
 {
@@ -78,6 +81,9 @@ public class BlkAffineFusion
 	 * (which are refused with an {@code IllegalArgumentException}) can be used. Intensity adjustments are applied to
 	 * them as to other views: the coefficient field of a sheared view lies over its raw stack. If no view overlaps
 	 * the {@code fusionInterval}, the result is an image without data (0 everywhere).
+	 * <p>
+	 * This method fuses without the masks of a dataset; {@link #init(Converter, BasicImgLoader, Collection, Map, Map,
+	 * FusionType, double, Map, int, Map, ViewMasks, Interval, RealType, int[])} takes them.
 	 *
 	 * @param converter
 	 * 		converts from FloatType to the output type. Maybe null,
@@ -123,7 +129,7 @@ public class BlkAffineFusion
 			final int[] blockSize )
 	{
 		return init( converter, imgloader, viewIds, viewRegistrations, viewDescriptions, fusionType, anisotropyFactor, null, interpolationMethod,
-				intensityAdjustments,
+				intensityAdjustments, null,
 				fusionInterval, type, blockSize );
 	}
 
@@ -143,11 +149,65 @@ public class BlkAffineFusion
 			final int[] blockSize )
 	{
 		return init( converter, imgloader, viewIds, viewRegistrations, viewDescriptions, fusionType, anisotropyFactor, fusionMap, interpolationMethod,
-				intensityAdjustments,
+				intensityAdjustments, null,
 				fusionInterval, type, blockSize );
 	}
 
-	private static < T extends RealType< T > & NativeType< T > > BlockSupplier< T > init(
+	/**
+	 * The fusion of views of a dataset that may have masks ({@link ViewMasks}: stored masks and box sets, one mask
+	 * per view), otherwise as the other {@code init} methods: without masks ({@code masks} null, or no view of
+	 * {@code viewIds} has one) the result is the same, bit for bit.
+	 * <p>
+	 * <b>What a mask does.</b> A fused pixel is taken from a view only where every source pixel that contributes to
+	 * its interpolation is valid in the mask of the view: with n-linear interpolation the 2 x 2 x 2 source pixels
+	 * around the position, with nearest-neighbour interpolation the one that is sampled ({@link TransformedMask};
+	 * the mask is looked up on the pyramid level the view is opened at, {@code ViewMaskRegion}). The mask of a view
+	 * is ANDed with the mask of its image box (for a sheared view its valid raw box) and used per fusion type as
+	 * {@link MaskedViews} says: a 0/1 weight for the average, the mask of the "tile wins" and maximum types, and a
+	 * view never wins a pixel where its mask is 0.
+	 * <p>
+	 * <b>Refused</b> with an {@code IllegalArgumentException} if any view of {@code viewIds} has a mask:
+	 * {@link FusionType#AVG_BLEND}, {@link FusionType#AVG_BLEND_CONTENT} and {@link FusionType#AVG_CONTENT}
+	 * ({@link MaskedViews#refusal}); blending towards the edge of a mask is not written yet and no hard step is
+	 * used instead.
+	 *
+	 * @param converter
+	 * 		converts from FloatType to the output type. Maybe null,
+	 * 		in which case a default converter (clamp to output type range) is used.
+	 * @param imgloader
+	 * 		the imgloader to fetch raw data
+	 * @param viewIds
+	 * 		which viewids to fuse
+	 * @param viewRegistrations
+	 * 		the registrations (must include anisotropy and downsampling if desired)
+	 * @param viewDescriptions
+	 * 		the descriptions of (at least) these views
+	 * @param fusionType
+	 * 		how to combine pixels
+	 * @param anisotropyFactor
+	 * 		can be Double.NaN, only for content-based fusion
+	 * @param fusionMap
+	 * 		old setupId to new setupId for the fusion order of the "tile wins" types, may be null
+	 * @param interpolationMethod
+	 * 		1==linear, 0==nearest neighbor
+	 * @param intensityAdjustmentCoefficients
+	 * 		intensity adjustments, can be null
+	 * @param masks
+	 * 		the masks of the dataset ({@code SpimData2.getViewMasks()}), can be null
+	 * @param fusionInterval
+	 * 		the interval to fuse, in the coordinates the registrations map to
+	 * @param type
+	 * 		instance of the output type
+	 * @param blockSize
+	 * 		not used
+	 * @param <T>
+	 * 		output type
+	 *
+	 * @return the fused image, as blocks that start at 0 at the min of the {@code fusionInterval}
+	 * @throws IllegalStateException
+	 * 		if the data of a stored mask is gone or a stored mask does not fit its view (the message names the view)
+	 */
+	public static < T extends RealType< T > & NativeType< T > > BlockSupplier< T > init(
 			final Converter< FloatType, T > converter,
 			final BasicImgLoader imgloader,
 			final Collection< ? extends ViewId > viewIds,
@@ -159,6 +219,7 @@ public class BlkAffineFusion
 			final Map< Integer, Integer > fusionMap, // old setupId > new setupId for fusion order, only makes sense with FusionType.FIRST_LOW or FusionType.FIRST_HIGH
 			final int interpolationMethod,
 			final Map< ViewId, Coefficients > intensityAdjustmentCoefficients,
+			final ViewMasks masks, // the masks of the dataset, can be null
 			final Interval fusionInterval,
 			final T type,
 			final int[] blockSize )
@@ -189,6 +250,15 @@ public class BlkAffineFusion
 				ShearedViews.warnOnce( ShearedViews.closestPixelWinsWarning );
 		}
 
+		// views with masks (stored masks, box sets): no blending towards the edge of a mask yet, see MaskedViews
+		if ( MaskedViews.anyMask( masks, viewIds ) )
+		{
+			final String refused = MaskedViews.refusal( fusionType );
+
+			if ( refused != null )
+				throw new IllegalArgumentException( refused );
+		}
+
 		// Which views to process (use un-altered bounding box and registrations).
 		// Final filtering happens per Cell.
 		// Here we just pre-filter everything outside the fusionInterval.
@@ -202,7 +272,7 @@ public class BlkAffineFusion
 
 		final List< BlockSupplier< FloatType > > images = new ArrayList<>( overlappingViewIds.size() );
 		final List< BlockSupplier< FloatType > > weights = new ArrayList<>( overlappingViewIds.size() );
-		final List< BlockSupplier< UnsignedByteType > > masks = new ArrayList<>( overlappingViewIds.size() );
+		final List< BlockSupplier< UnsignedByteType > > viewMasks = new ArrayList<>( overlappingViewIds.size() );
 
 		for ( final ViewId viewId : overlappingViewIds )
 		{
@@ -245,6 +315,14 @@ public class BlkAffineFusion
 
 			fusedViewIds.add( viewId );
 
+			// The mask of the view (stored mask AND box set), if it has one: 1 where every source pixel of the
+			// interpolation of a fused pixel is valid. It lives on the pixels of the opened image (for a sheared
+			// view the canvas of the level, onto which the mask of the raw stack is re-indexed as the image is) and
+			// is transformed like the image; where the view has data at all is the box above.
+			final BinaryMask pixelMask = masks == null ? null
+					: ViewMaskRegion.of( masks, viewId, viewDescriptions.get( viewId ).getViewSetup(), usedDownsampleFactors, inputImg.dimensionsAsLongArray(), null, inputImg );
+			final BlockSupplier< UnsignedByteType > viewMask = pixelMask == null ? null : TransformedMask.create( pixelMask, transform, interpolation );
+
 			final Coefficients stored = intensityAdjustmentCoefficients == null ? null : intensityAdjustmentCoefficients.get( viewId );
 
 			// coefficients matched on unbleached intensities apply to unbleached intensities (as the preview does it):
@@ -285,25 +363,27 @@ public class BlkAffineFusion
 			switch ( fusionType )
 			{
 			case AVG:
-				weights.add( Masking.create( box, border, boxTransform ).andThen( Convert.convert( new FloatType() ) ) );
+				// the mask of a view is a 0/1 weight
+				weights.add( masked( Masking.create( box, border, boxTransform ), viewMask ).andThen( Convert.convert( new FloatType() ) ) );
 				break;
 			case AVG_BLEND:
 				weights.add( Blending.create( box, border, blending, boxTransform ) );
 				break;
 			case MAX_INTENSITY:
 			case LOWEST_VIEWID_WINS:
-				masks.add( Masking.create( box, border, boxTransform ) );
+				viewMasks.add( masked( Masking.create( box, border, boxTransform ), viewMask ) );
 				break;
 			case HIGHEST_VIEWID_WINS:
-				masks.add( Masking.create( box, border, boxTransform ) );
+				viewMasks.add( masked( Masking.create( box, border, boxTransform ), viewMask ) );
 				break;
 			case CLOSEST_PIXEL_WINS:
 				// squared distance to the view center in fused coordinates; smallest distance wins
-				weights.add( Distance.create( box, boxTransform ) );
+				// (a view never wins where its mask is 0: its distance is infinite there, as outside its box)
+				weights.add( viewMask == null ? Distance.create( box, boxTransform ) : MaskedViews.where( Distance.create( box, boxTransform ), viewMask, Float.POSITIVE_INFINITY ) );
 				break;
 			case DEEPEST_INSIDE_WINS:
 				// how deep inside its view a pixel is; among the views that are valid (mask) the deepest wins
-				masks.add( Masking.create( box, border, boxTransform ) );
+				viewMasks.add( masked( Masking.create( box, border, boxTransform ), viewMask ) );
 				weights.add( DeepestInsideWins.weight( box, border, boxTransform ) );
 				break;
 			case AVG_BLEND_CONTENT:
@@ -352,19 +432,19 @@ public class BlkAffineFusion
 			floatBlocks = WeightedAverage.of( images, weights, overlap );
 			break;
 		case MAX_INTENSITY:
-			floatBlocks = MaxIntensity.of( images, masks, overlap );
+			floatBlocks = MaxIntensity.of( images, viewMasks, overlap );
 			break;
 		case LOWEST_VIEWID_WINS:
-			floatBlocks = LowestViewIdWins.of( images, masks, overlap );
+			floatBlocks = LowestViewIdWins.of( images, viewMasks, overlap );
 			break;
 		case HIGHEST_VIEWID_WINS:
-			floatBlocks = HighestViewIdWins.of( images, masks, overlap );
+			floatBlocks = HighestViewIdWins.of( images, viewMasks, overlap );
 			break;
 		case CLOSEST_PIXEL_WINS:
 			floatBlocks = ClosestPixelWins.of( images, weights, overlap );
 			break;
 		case DEEPEST_INSIDE_WINS:
-			floatBlocks = DeepestInsideWins.of( images, masks, weights, overlap );
+			floatBlocks = DeepestInsideWins.of( images, viewMasks, weights, overlap );
 			break;
 		default:
 			// should never happen
@@ -380,6 +460,16 @@ public class BlkAffineFusion
 
 		return blocks;
 		//return BlockAlgoUtils.cellImg( blocks, fusionInterval.dimensionsAsLongArray(), blockSize );
+	}
+
+	/**
+	 * @param boxMask - where a view has data that may be used, in the fused image (0 or 1)
+	 * @param viewMask - the mask of the view in the fused image (0 or 1), null for a view without a mask
+	 * @return the mask of the box, ANDed with the mask of the view if it has one
+	 */
+	private static BlockSupplier< UnsignedByteType > masked( final BlockSupplier< UnsignedByteType > boxMask, final BlockSupplier< UnsignedByteType > viewMask )
+	{
+		return viewMask == null ? boxMask : MaskedViews.and( boxMask, viewMask );
 	}
 
 	/**

@@ -178,6 +178,9 @@ public class ScaleSpaceGUI extends DifferenceOfGUI
 		p.imgloader = spimData.getSequenceDescription().getImgLoader();
 		p.toProcess = new ArrayList< ViewDescription >();
 
+		// a view that has a mask is detected inside it
+		p.masks = spimData.getViewMasks();
+
 		// the starting resolution (the inherited downsampleXY/downsampleZ are not used by the scale space)
 		p.downsampling = this.downsampling.clone();
 		p.downsampleXY = (int)downsampling[ 0 ];

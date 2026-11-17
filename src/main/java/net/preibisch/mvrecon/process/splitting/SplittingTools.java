@@ -198,6 +198,23 @@ public class SplittingTools
 		return splitImages( spimData, splitting, assingIlluminationsFromTileIds, ipAdding, pointDensity, minPoints, maxPoints, error, excludeRadius, defaultFakeLabel(), null, null );
 	}
 
+	/**
+	 * Whether a dataset can be split. A dataset with masks (stored masks or box sets, {@code SpimData2.getViewMasks()})
+	 * cannot: a mask is defined on the stored image of its view, and what the mask of a part of a view is has not
+	 * been defined yet. Splitting would drop the masks silently, so it is refused ({@link #splitImages} throws an
+	 * {@code IllegalArgumentException} with this message before it changes anything).
+	 *
+	 * @param spimData - the dataset
+	 * @return null if the dataset can be split, otherwise the reason why it cannot
+	 */
+	public static String refusal( final SpimData2 spimData )
+	{
+		if ( !spimData.getViewMasks().isEmpty() )
+			return "This dataset has masks (" + spimData.getViewMasks() + "). Splitting views that have masks is not supported yet: the split views would lose them. Remove the masks before splitting. Stopping.";
+
+		return null;
+	}
+
 	public static String defaultFakeLabel()
 	{
 		return "splitPoints_" + ( System.currentTimeMillis() % 10000 );
@@ -297,10 +314,16 @@ public class SplittingTools
 			final Set< Integer > driveByChannelIds )
 	{
 		// sheared views cannot be split: stop before anything is changed (the image loader is taken out below)
-		final String refusal = refuseSheared( spimData );
+		final String sheared = refuseSheared( spimData );
 
-		if ( refusal != null )
-			throw new IllegalArgumentException( refusal );
+		if ( sheared != null )
+			throw new IllegalArgumentException( sheared );
+
+		// a dataset with masks cannot be split either
+		final String refused = refusal( spimData );
+
+		if ( refused != null )
+			throw new IllegalArgumentException( refused );
 
 		final TimePoints timepoints = spimData.getSequenceDescription().getTimePoints();
 

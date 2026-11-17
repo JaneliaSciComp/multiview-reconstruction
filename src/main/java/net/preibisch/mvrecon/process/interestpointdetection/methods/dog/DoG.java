@@ -230,7 +230,8 @@ public class DoG
 	 * at the downsampling (DownsampleTools.openAndDownsample, not virtual), DoGImgLib2.computeDoG runs on the entire
 	 * view, the detections are mapped to full resolution with the mipmap transform. A failing
 	 * view is logged and skipped. A view with a valid region (ValidRegion.of: a sheared view, whose image is a
-	 * zero-padded canvas) is detected with its mask, see DoGImgLib2.computeDoG; for every other view nothing changes.
+	 * zero-padded canvas, or a view that has a mask in dog.masks) is detected with its mask, see DoGImgLib2.computeDoG;
+	 * for every other view nothing changes.
 	 *
 	 * @param interestPoints - the map the detections are added to, one list per view
 	 * @param dog - the parameters (views, loader, downsampling, sigma, anisotropy, threshold, localization, intensity range, limit, CUDA)
@@ -267,12 +268,12 @@ public class DoG
 
 				final Pair<RandomAccessibleInterval, AffineTransform3D> input = new ValuePair<>( opened.img, opened.mipmapTransform );
 
-				// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared
-				final ValidRegion valid = ValidRegion.of( vd, opened );
+				// where the pixels of the opened image may be used: everything (no mask) unless the view is sheared or has a mask
+				final ValidRegion valid = ValidRegion.of( vd, opened, dog.masks );
 				final RandomAccessible mask = ValidRegion.detectionMask( valid );
 
 				if ( mask != null )
-					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " is detected inside its valid region only (a sheared view: the footprint of the raw stack in the image)" );
+					IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): " + Group.pvid( vd ) + " is detected inside its valid region only (" + ValidRegion.describe( vd, dog.masks ) + ")" );
 
 				// the voxel size of the opened image per dimension relative to its finer lateral axis, the Gaussians become isotropic
 				// in physical units (without a z anisotropy only laterally; null = isotropic in pixels)

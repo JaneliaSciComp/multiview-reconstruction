@@ -235,8 +235,10 @@ public class Image_Fusion implements PlugIn
 					spimData.getSequenceDescription().getViewDescriptions(),
 					fusion.getFusionType(),
 					fusion.getAnisotropyFactor(),
+					null, // no fusion order
 					fusion.getInterpolation(), // linear interpolatio
 					fusion.adjustIntensities() ? spimData.getIntensityAdjustments().getCoefficients( fusion.intensityOnlyAboveThreshold() ) : null,
+					spimData.getViewMasks(), // a view that has a mask is fused inside it
 					fusion.getBoundingBox(),
 					(RealType & NativeType)type,
 					blocksize );

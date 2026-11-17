@@ -189,15 +189,28 @@ public class Switch_Attributes implements PlugIn
 			else
 				sdNew.setImgLoader( sd.getImgLoader() );
 
-			return new SpimData2( data.getBasePathURI(), sdNew, data.getViewRegistrations(),
+			final SpimData2 switched = new SpimData2( data.getBasePathURI(), sdNew, data.getViewRegistrations(),
 					data.getViewInterestPoints(),
 					data.getBoundingBoxes(),
 					data.getPointSpreadFunctions(),
 					data.getStitchingResults(),
 					data.getIntensityAdjustments() );
+
+			// the views keep their ids and their images, so they keep their masks
+			switched.setViewMasks( data.getViewMasks() );
+
+			return switched;
 		}
 		else
 		{
+			// all views get new ids here, and what refers to views is not carried over (interest points, PSFs, ...);
+			// masks must not be dropped silently
+			if ( !data.getViewMasks().isEmpty() )
+			{
+				IOFunctions.println( "Switching attributes with timepoints is not available for a dataset with masks (" + data.getViewMasks() + "): the views get new ids and the masks would be lost. Remove the masks first. Stopping." );
+				return null;
+			}
+
 			// the second index refers to switching an attribute with a timepoint, this is different a problem
 			// (a sheared dataset is asked as the same dataset unsheared: the loader of its raw stacks decides)
 			final boolean isSheared = ShearViewerImgLoader.class.isInstance( sd.getImgLoader() );

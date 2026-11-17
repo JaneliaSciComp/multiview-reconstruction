@@ -172,6 +172,15 @@ public class Split_Views implements PlugIn
 		if ( refuseSheared( data ) )
 			return false;
 
+		// masks on split views are not defined yet
+		final String refused = SplittingTools.refusal( data );
+
+		if ( refused != null )
+		{
+			IOFunctions.println( refused );
+			return false;
+		}
+
 		// Only datasets with more than one channel can drive the split from a single channel.
 		final List< Channel > channels = data.getSequenceDescription().getAllChannelsOrdered();
 		final boolean multipleChannels = channels.size() > 1;

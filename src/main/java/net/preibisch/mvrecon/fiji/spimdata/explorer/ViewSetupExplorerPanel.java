@@ -86,6 +86,7 @@ import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.IntensityAdjustmentPop
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.InterestPointsExplorerPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.LabelPopUp;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.LazyBDVPopup;
+import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.MasksPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.MaxProjectPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.MissingViewsPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.PointSpreadFunctionsPopup;
@@ -703,6 +704,7 @@ public class ViewSetupExplorerPanel< AS extends SpimData2 > extends FilteredAndG
 		popups.add( new RegisterInterestPointsPopup() );
 		popups.add( new IntensityAdjustmentPopup() );
 		popups.add( new BoundingBoxPopup() );
+		popups.add( new MasksPopup() );
 		popups.add( new FusionPopup() );
 		popups.add( new PointSpreadFunctionsPopup() );
 		popups.add( new DeconvolutionPopup() );

@@ -146,6 +146,9 @@ public class DifferenceOfGaussianGUI extends DifferenceOfGUI implements GenericD
 		dog.imgloader = spimData.getSequenceDescription().getImgLoader();
 		dog.toProcess = new ArrayList< ViewDescription >();
 
+		// a view that has a mask is detected inside it
+		dog.masks = spimData.getViewMasks();
+
 		dog.localization = this.localization;
 		dog.downsampling = downsampling.clone();
 		dog.downsampleXY = (int)downsampling[ 0 ];

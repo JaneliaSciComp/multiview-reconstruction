@@ -37,6 +37,8 @@ import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.view.Views;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.masks.MaskDefinition;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
@@ -69,8 +71,8 @@ import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
  * </ul>
  *
  * <p>
- * Stored masks and box sets will be further implementations; they plug in at {@link #of(BasicViewSetup,
- * DownsampleTools.Opened)}.
+ * The masks of a dataset (stored masks and box sets, {@link ViewMasks}) are ANDed with the footprint by
+ * {@link #of(BasicViewSetup, DownsampleTools.Opened, ViewMasks, ViewId)}; a dataset without masks is not affected.
  * </p>
  */
 public abstract class ValidRegion extends BinaryMask
@@ -247,35 +249,95 @@ public abstract class ValidRegion extends BinaryMask
 	public static ValidRegion of( final BasicViewSetup setup, final DownsampleTools.Opened opened )
 	{
 		final Interval image = new FinalInterval( opened.img );
-		final Shear shear = Shear.of( setup );
+		final ShearGeometry.Level level = shearLevel( setup, opened.levelFactors, opened.levelSize );
 
-		if ( shear == null )
+		if ( level == null )
 			return everything( image );
-
-		final ShearGeometry geometry = shear.geometry();
-
-		// the size of the raw level follows from the canvas the loader serves and the integer shear of the level
-		final long[] integerShear = geometry.level( opened.levelFactors, opened.levelSize ).integerShear();
-		final long[] rawLevelSize = opened.levelSize.clone();
-
-		for ( int d = 0; d < 2; ++d )
-			rawLevelSize[ d ] -= Math.abs( integerShear[ d ] ) * ( opened.levelSize[ 2 ] - 1 );
-
-		// it has to be the raw size divided by the factors (image loaders round up or down)
-		final long[] rawSize = geometry.rawSize();
-
-		for ( int d = 0; d < 3; ++d )
-			if ( rawLevelSize[ d ] < 1 || Math.abs( rawLevelSize[ d ] - rawSize[ d ] / opened.levelFactors[ d ] ) >= 1.0 )
-				throw new IllegalStateException( "The image of view setup " + setup.getId() + " at the downsampling " + Arrays.toString( opened.levelFactors ) + " " + Arrays.toString( opened.levelSize ) +
-						" is not the canvas of its shear (" + geometry + "). Is the view served by the image loader for sheared views?" );
-
-		final ShearGeometry.Level level = geometry.level( opened.levelFactors, rawLevelSize );
 
 		// the canvas is the raw level itself (no integer shear, or a single plane): no padding
 		if ( level.isIdentity() || opened.levelSize[ 2 ] == 1 )
 			return everything( image );
 
 		return new ShearValidRegion( level, opened.halvings, image );
+	}
+
+	/**
+	 * The geometry of the pyramid level of a sheared view that an image was read at.
+	 *
+	 * @param setup - the view setup of the view (its shear)
+	 * @param levelFactors - the downsampling factors of the level
+	 * @param levelSize - the size of the image of the level as the image loader serves it: the canvas
+	 * @return the geometry of the level, null if the view is not sheared
+	 * @throws IllegalStateException if the view is sheared and the image of the level is not the canvas of its shear
+	 */
+	static ShearGeometry.Level shearLevel( final BasicViewSetup setup, final double[] levelFactors, final long[] levelSize )
+	{
+		final Shear shear = Shear.of( setup );
+
+		if ( shear == null )
+			return null;
+
+		final ShearGeometry geometry = shear.geometry();
+
+		// the size of the raw level follows from the canvas the loader serves and the integer shear of the level
+		final long[] integerShear = geometry.level( levelFactors, levelSize ).integerShear();
+		final long[] rawLevelSize = levelSize.clone();
+
+		for ( int d = 0; d < 2; ++d )
+			rawLevelSize[ d ] -= Math.abs( integerShear[ d ] ) * ( levelSize[ 2 ] - 1 );
+
+		// it has to be the raw size divided by the factors (image loaders round up or down)
+		final long[] rawSize = geometry.rawSize();
+
+		for ( int d = 0; d < 3; ++d )
+			if ( rawLevelSize[ d ] < 1 || Math.abs( rawLevelSize[ d ] - rawSize[ d ] / levelFactors[ d ] ) >= 1.0 )
+				throw new IllegalStateException( "The image of view setup " + setup.getId() + " at the downsampling " + Arrays.toString( levelFactors ) + " " + Arrays.toString( levelSize ) +
+						" is not the canvas of its shear (" + geometry + "). Is the view served by the image loader for sheared views?" );
+
+		return geometry.level( levelFactors, rawLevelSize );
+	}
+
+	/**
+	 * The valid region of a view of a dataset with masks on an image of it that
+	 * {@link DownsampleTools#openAndDownsampleDetailed} opened: where the view has data (the footprint of a sheared
+	 * view, {@link #of(BasicViewSetup, DownsampleTools.Opened)}) AND where its mask is valid (its stored mask and
+	 * its box set, {@link ViewMaskRegion}). A pixel of the opened image is valid only if every pixel of the stored
+	 * image that was averaged into it is valid.
+	 *
+	 * @param setup - the view setup of the view (its shear, the size of its stored image)
+	 * @param opened - the opened image and how it came about
+	 * @param masks - the masks of the dataset ({@code SpimData2.getViewMasks()}), null for none
+	 * @param view - the view (timepoint and view setup): masks are assigned per view
+	 * @return the valid region of the view on that image; for a view without a mask exactly what
+	 * 		{@link #of(BasicViewSetup, DownsampleTools.Opened)} returns
+	 * @throws IllegalStateException if the view is sheared and the image is not its canvas, if the data of its
+	 * 		stored mask is gone, or if the stored mask does not fit the view (the message names the view)
+	 */
+	public static ValidRegion of( final BasicViewSetup setup, final DownsampleTools.Opened opened, final ViewMasks masks, final ViewId view )
+	{
+		final ValidRegion footprint = of( setup, opened );
+
+		if ( masks == null || view == null || !masks.hasMask( view ) )
+			return footprint;
+
+		final Interval image = new FinalInterval( opened.img );
+		final BinaryMask mask = ViewMaskRegion.of( masks, view, setup, opened.levelFactors, opened.levelSize, opened.halvings, image );
+
+		return mask == null ? footprint : new Masked( image, footprint, mask );
+	}
+
+	/**
+	 * The valid region of a view of a dataset with masks on an image of it, see
+	 * {@link #of(BasicViewSetup, DownsampleTools.Opened, ViewMasks, ViewId)}.
+	 *
+	 * @param vd - the view
+	 * @param opened - the opened image and how it came about
+	 * @param masks - the masks of the dataset ({@code SpimData2.getViewMasks()}), null for none
+	 * @return the valid region of the view on that image: its footprint AND its mask
+	 */
+	public static ValidRegion of( final BasicViewDescription< ? > vd, final DownsampleTools.Opened opened, final ViewMasks masks )
+	{
+		return of( vd.getViewSetup(), opened, masks, vd );
 	}
 
 	/**
@@ -288,6 +350,24 @@ public abstract class ValidRegion extends BinaryMask
 	public static ValidRegion of( final BasicViewDescription< ? > vd, final DownsampleTools.Opened opened )
 	{
 		return of( vd.getViewSetup(), opened );
+	}
+
+	/**
+	 * For the log: why a view is not valid everywhere.
+	 *
+	 * @param vd - a view
+	 * @param masks - the masks of the dataset, null for none
+	 * @return that the view is sheared, what its mask is, or both
+	 */
+	public static String describe( final BasicViewDescription< ? > vd, final ViewMasks masks )
+	{
+		final String sheared = "a sheared view: the footprint of the raw stack in the image";
+		final MaskDefinition definition = masks == null ? null : masks.get( vd );
+
+		if ( definition == null )
+			return sheared;
+
+		return ( Shear.isSheared( vd.getViewSetup() ) ? sheared + "; " : "" ) + "its mask: " + definition;
 	}
 
 	/**
@@ -323,6 +403,84 @@ public abstract class ValidRegion extends BinaryMask
 		}
 
 		return imgLoader;
+	}
+
+	/**
+	 * The footprint of a view AND its mask.
+	 */
+	private static final class Masked extends ValidRegion
+	{
+		private final ValidRegion footprint;
+		private final BinaryMask mask;
+
+		/**
+		 * @param image - the interval of the opened image
+		 * @param footprint - where the view has data on that image
+		 * @param mask - the mask of the view on that image
+		 */
+		Masked( final Interval image, final ValidRegion footprint, final BinaryMask mask )
+		{
+			super( image );
+
+			this.footprint = footprint;
+			this.mask = mask;
+		}
+
+		@Override
+		public List< Interval > cover( final int maxPlanes )
+		{
+			return footprint.cover( maxPlanes );
+		}
+
+		@Override
+		protected Validity validityInside( final long[] min, final long[] max )
+		{
+			final Validity data = footprint.isEverything() ? Validity.ALL_VALID : footprint.validityInside( min, max );
+
+			if ( data == Validity.ALL_INVALID )
+				return Validity.ALL_INVALID;
+
+			final Validity valid = mask.validity( new FinalInterval( min, max ) );
+
+			if ( valid == Validity.ALL_INVALID )
+				return Validity.ALL_INVALID;
+
+			return data == Validity.ALL_VALID && valid == Validity.ALL_VALID ? Validity.ALL_VALID : Validity.MIXED;
+		}
+
+		@Override
+		protected boolean isValidInside( final long[] position )
+		{
+			return ( footprint.isEverything() || footprint.isValidInside( position ) ) && mask.isValid( position );
+		}
+
+		@Override
+		protected void readInside( final long[] min, final int[] size, final long[] step, final byte[] target )
+		{
+			final int total = numElements( size );
+
+			if ( footprint.isEverything() )
+			{
+				mask.read( min, size, step, target );
+				return;
+			}
+
+			footprint.readInside( min, size, step, target );
+
+			boolean any = false;
+
+			for ( int i = 0; i < total && !any; ++i )
+				any = target[ i ] != 0;
+
+			if ( !any )
+				return;
+
+			final byte[] valid = new byte[ total ];
+			mask.read( min, size, step, valid );
+
+			for ( int i = 0; i < total; ++i )
+				target[ i ] &= valid[ i ];
+		}
 	}
 
 	/**

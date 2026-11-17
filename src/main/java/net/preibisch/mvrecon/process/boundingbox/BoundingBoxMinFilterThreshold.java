@@ -59,6 +59,7 @@ import net.preibisch.mvrecon.process.export.DisplayImage;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.ImagePortion;
 import net.preibisch.mvrecon.process.fusion.blk.BlkAffineFusion;
+import net.preibisch.mvrecon.process.fusion.blk.MaskedViews;
 import net.preibisch.mvrecon.process.fusion.blk.BlkViews;
 import net.preibisch.mvrecon.process.fusion.transformed.TransformVirtual;
 
@@ -123,6 +124,8 @@ public class BoundingBoxMinFilterThreshold implements BoundingBoxEstimation
 		final Interval fusionInterval = FusionTools.adjustFor2d( views, spimData.getSequenceDescription().getViewDescriptions(), registrations, maxBBDS );
 		final int[] blockSize = new int[] { DisplayImage.defaultBlocksizePrecomputeX, DisplayImage.defaultBlocksizePrecomputeY, DisplayImage.defaultBlocksizePrecomputeZ };
 
+		// views with masks are fused inside their masks, without blending (MaskedViews): what is masked out does not
+		// count for the bounding box
 		final BlockSupplier< FloatType > fused =
 				BlkAffineFusion.init(
 						null,
@@ -130,10 +133,12 @@ public class BoundingBoxMinFilterThreshold implements BoundingBoxEstimation
 						views,
 						registrations,
 						spimData.getSequenceDescription().getViewDescriptions(),
-						FusionType.AVG_BLEND,
+						MaskedViews.dialogDefault( FusionType.AVG_BLEND, MaskedViews.anyMask( spimData.getViewMasks(), views ) ),
 						Double.NaN,
+						null,
 						1,
 						null,
+						spimData.getViewMasks(),
 						fusionInterval,
 						new FloatType(),
 						blockSize );

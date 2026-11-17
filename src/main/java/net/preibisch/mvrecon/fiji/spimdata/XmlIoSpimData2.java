@@ -52,6 +52,8 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointsZarr;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointsZarrStore;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.XmlIoViewInterestPoints;
+import net.preibisch.mvrecon.fiji.spimdata.masks.MaskTools;
+import net.preibisch.mvrecon.fiji.spimdata.masks.XmlIoViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.XmlIoPointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
@@ -68,6 +70,7 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 	final XmlIoIntensityAdjustments xmlIntensityAdjustments;
 	final XmlIoActionHistory xmlActionHistory;
 	final XmlIoDisplaySettings xmlDisplaySettings;
+	final XmlIoViewMasks xmlViewMasks;
 
 	URI lastURI;
 	public static int numBackups = 5;
@@ -100,6 +103,9 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 
 		this.xmlDisplaySettings = new XmlIoDisplaySettings();
 		this.handledTags.add( xmlDisplaySettings.getTag() );
+
+		this.xmlViewMasks = new XmlIoViewMasks();
+		this.handledTags.add( xmlViewMasks.getTag() );
 
 		if ( initN5Writing )
 		{
@@ -184,6 +190,7 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 		}
 
 		saveIntensityAdjustments( spimData );
+		saveViewMasks( spimData );
 
 		try
 		{
@@ -306,6 +313,13 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 		if ( elem != null )
 			spimData.setDisplaySettings( xmlDisplaySettings.fromXml( elem ) );
 
+		// the masks of the views; none = a dataset without masks. Nothing of a stored mask is read here: one whose
+		// data is gone is noticed when it is used
+		elem = root.getChild( xmlViewMasks.getTag() );
+		if ( elem != null )
+			spimData.setViewMasks( xmlViewMasks.fromXml( elem ) );
+		spimData.getViewMasks().setLocation( spimData.getBasePathURI() );
+
 		return spimData;
 	}
 
@@ -331,6 +345,8 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 		root.addContent( xmlActionHistory.toXml( spimData.getActionHistory() ) );
 		if ( !spimData.getDisplaySettings().isEmpty() )
 			root.addContent( xmlDisplaySettings.toXml( spimData.getDisplaySettings() ) );
+		if ( !spimData.getViewMasks().isEmpty() )
+			root.addContent( xmlViewMasks.toXml( spimData.getViewMasks() ) );
 
 		return root;
 	}
@@ -348,6 +364,23 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 		catch ( final Exception e )
 		{
 			throw new SpimDataException( "Could not save intensity correction coefficients: " + e );
+		}
+	}
+
+	/**
+	 * Brings the stored masks the dataset uses to masks.zarr next to the XML, before the XML is written: masks made
+	 * in MVR that wait in memory are written, and the masks of a dataset that is saved to another location are
+	 * copied there ({@link MaskTools#save}). A dataset without masks is not touched.
+	 */
+	public static void saveViewMasks( final SpimData2 spimData ) throws SpimDataException
+	{
+		try
+		{
+			MaskTools.save( spimData );
+		}
+		catch ( final Exception e )
+		{
+			throw new SpimDataException( "Could not save the masks of the views: " + e );
 		}
 	}
 

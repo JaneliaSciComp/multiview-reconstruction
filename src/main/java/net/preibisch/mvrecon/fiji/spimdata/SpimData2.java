@@ -53,6 +53,7 @@ import net.preibisch.mvrecon.fiji.spimdata.displaysettings.DisplaySettings;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBoxes;
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
+import net.preibisch.mvrecon.fiji.spimdata.masks.ViewMasks;
 import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.stitchingresults.StitchingResults;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
@@ -72,6 +73,7 @@ public class SpimData2 extends SpimData
 	private IntensityAdjustments intensityAdjustments;
 	private ActionHistory actionHistory = new ActionHistory();
 	private DisplaySettings displaySettings = new DisplaySettings();
+	private ViewMasks viewMasks = new ViewMasks();
 	public boolean gridMoveRequested = false;
 
 	/*
@@ -120,6 +122,22 @@ public class SpimData2 extends SpimData
 	/** the brightness settings last saved from BigDataViewer (per view setup), never null */
 	public DisplaySettings getDisplaySettings() { return displaySettings; }
 	public void setDisplaySettings( final DisplaySettings displaySettings ) { this.displaySettings = displaySettings == null ? new DisplaySettings() : displaySettings; }
+
+	/**
+	 * The masks of the views (stored masks and box sets), never null; empty for a dataset without masks. Stored
+	 * masks lie in masks.zarr next to the XML: masks that do not know their location yet (a new dataset) are told
+	 * the base path of this dataset here.
+	 */
+	public ViewMasks getViewMasks()
+	{
+		if ( viewMasks.getLocation() == null && getBasePathURI() != null )
+			viewMasks.setLocation( getBasePathURI() );
+
+		return viewMasks;
+	}
+
+	/** @param viewMasks - the masks of the views, e.g. those of the dataset this one was made from (null = none) */
+	public void setViewMasks( final ViewMasks viewMasks ) { this.viewMasks = viewMasks == null ? new ViewMasks() : viewMasks; }
 
 	protected void setViewsInterestPoints( final ViewInterestPoints viewsInterestPoints )
 	{
