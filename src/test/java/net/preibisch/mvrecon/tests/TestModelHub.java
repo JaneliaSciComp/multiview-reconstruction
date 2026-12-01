@@ -199,7 +199,7 @@ public class TestModelHub
 			final SpimData2 data = TestInterestPointEmbedding.beads( xml );
 			final List< ViewId > views = TestInterestPointEmbedding.viewsWith( data, TestInterestPointEmbedding.LABEL );
 
-			assertTrue( Embed_Interest_Points.embed( data, views, TestInterestPointEmbedding.LABEL, "hf://lab/stack-tiny", "embedding", 50, 2 ) );
+			assertTrue( Embed_Interest_Points.embed( data, views, TestInterestPointEmbedding.LABEL, "hf://lab/stack-tiny", "embedding", false, 50, 2 ) );
 			for ( final ViewId v : views )
 			{
 				final Vectors vectors = InterestPointArrays.vectors( data.getViewInterestPoints().getViewInterestPointLists( v ), TestInterestPointEmbedding.LABEL, "embedding" );
@@ -210,7 +210,7 @@ public class TestModelHub
 			assertEquals( 1, ModelHub.cached( tempDir.resolve( "cache" ) ).size() );
 
 			// a hub model that does not exist: no exception, nothing written
-			assertTrue( !Embed_Interest_Points.embed( data, views, TestInterestPointEmbedding.LABEL, "hf://lab/nothing", "other", 50, 2 ) );
+			assertTrue( !Embed_Interest_Points.embed( data, views, TestInterestPointEmbedding.LABEL, "hf://lab/nothing", "other", false, 50, 2 ) );
 			assertNull( InterestPointArrays.attributes( data.getBasePathURI(), TestInterestPointEmbedding.LABEL, 0, "other" ) );
 
 			// the dialog's listing of one kind of model: a fake model carries the tag of its kind (listed by the hub, kept in the cache's record)

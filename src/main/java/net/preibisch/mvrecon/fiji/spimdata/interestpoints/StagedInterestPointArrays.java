@@ -87,6 +87,9 @@ final class StagedInterestPointArrays
 		/** the rows computed here, by setup */
 		final TreeMap< Integer, int[] > ids = new TreeMap<>();
 		final TreeMap< Integer, float[] > values = new TreeMap<>();
+
+		/** the rotation the cubes of a setup's rows were sampled along (3x3 row-major), for the setups that have one */
+		final TreeMap< Integer, double[] > rotations = new TreeMap<>();
 	}
 
 	final TreeMap< ArrayKey, StagedArray > arrays = new TreeMap<>();
@@ -164,6 +167,34 @@ final class StagedInterestPointArrays
 		return rows;
 	}
 
+	/**
+	 * @return the rotation per setup as it will be after the save: those of the store's rows that still count, and those of
+	 *         the rows computed here (rows computed here without one have none)
+	 */
+	synchronized SortedMap< Integer, double[] > rotations( final Attributes array, final SortedMap< Integer, double[] > inStore )
+	{
+		final TreeMap< Integer, double[] > rotations = new TreeMap<>();
+
+		for ( final Map.Entry< Integer, double[] > e : inStore.entrySet() )
+			if ( storeRowsCount( array.label(), array.timepoint(), array.name(), e.getKey() ) )
+				rotations.put( e.getKey(), e.getValue() );
+
+		final StagedArray staged = arrays.get( new ArrayKey( array.label(), array.timepoint(), array.name() ) );
+
+		if ( staged != null && !staged.removed )
+			for ( final Integer setup : staged.ids.keySet() )
+			{
+				final double[] rotation = staged.rotations.get( setup );
+
+				if ( rotation == null )
+					rotations.remove( setup );
+				else
+					rotations.put( setup, rotation );
+			}
+
+		return rotations;
+	}
+
 	/** @return whether rows were computed here for the array */
 	synchronized boolean hasRows( final String label, final int timepoint, final String name )
 	{
@@ -210,6 +241,7 @@ final class StagedInterestPointArrays
 			array.replace = true;
 			array.ids.clear();
 			array.values.clear();
+			array.rotations.clear();
 		}
 
 		array.removed = false;
@@ -219,8 +251,12 @@ final class StagedInterestPointArrays
 		return fresh;
 	}
 
-	/** Keeps the rows of a setup, replacing those kept before; the array has to be defined here or exist in the store (the caller checks). */
-	synchronized void rows( final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values )
+	/**
+	 * Keeps the rows of a setup, replacing those kept before; the array has to be defined here or exist in the store (the caller checks).
+	 *
+	 * @param rotation the rotation the cubes of the rows were sampled along (3x3 row-major), null = along the image axes
+	 */
+	synchronized void rows( final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final double[] rotation )
 	{
 		final StagedArray array = arrays.computeIfAbsent( new ArrayKey( label, timepoint, name ), k -> new StagedArray() );
 
@@ -229,6 +265,11 @@ final class StagedInterestPointArrays
 
 		array.ids.put( setup, ids );
 		array.values.put( setup, values );
+
+		if ( rotation == null )
+			array.rotations.remove( setup );
+		else
+			array.rotations.put( setup, rotation.clone() );
 	}
 
 	/** Removes an array as a whole: what is held here for it, and (with the save) the array of the store if it has one. */
@@ -249,6 +290,7 @@ final class StagedInterestPointArrays
 		array.meta = null;
 		array.ids.clear();
 		array.values.clear();
+		array.rotations.clear();
 	}
 
 	/** Forgets everything held here for an array: it is again as the store has it. */
@@ -274,6 +316,7 @@ final class StagedInterestPointArrays
 				{
 					e.getValue().ids.remove( setup );
 					e.getValue().values.remove( setup );
+					e.getValue().rotations.remove( setup );
 				}
 	}
 }

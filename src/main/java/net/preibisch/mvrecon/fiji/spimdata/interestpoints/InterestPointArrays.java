@@ -66,6 +66,7 @@ import util.URITools;
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/values           float32 [N, D]  the rows of all setups, in setup order
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/id               int32   [N, 1]  the ids of the points the rows belong to
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/entries          int64   [E, 3]  setup, offset, count
+ * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/rotations        float64 [E, 9]  per entry the rotation its cubes were sampled along (only if a setup has one)
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/setup&lt;S&gt;/{id, values}  the layout until 2026-11-14 and pcmatch's: tables per setup, read only here
  * </pre>
  *
@@ -112,6 +113,7 @@ public class InterestPointArrays
 
 	/** what the writer records as the array's layout */
 	public static final String LAYOUT = "g<generation>/: values float32 [N, D] and id int32 [N, 1] hold the rows of all setups in setup order, entries int64 [E, 3] = setup, offset, count; "
+			+ "rotations float64 [E, 9] (only if a setup has one) = per entry the rotation part of the view's registration (3x3 row-major, local to global) the cubes of its rows were sampled along, NaN = along the image axes; "
 			+ "setup<S>/{id, values}: rows another writer keeps per setup, they are the setup's rows where they exist; rows are joined to the label's points by id; one row per point of the (base) label";
 
 	/**
@@ -390,6 +392,28 @@ public class InterestPointArrays
 	}
 
 	/**
+	 * The rotation the cubes of a setup's rows were sampled along, for the setups whose rows carry one: rows computed in
+	 * the registered frame record the rotation part of the view's registration they followed (3x3 row-major, local to
+	 * global; {@code InterestPointEmbedding}), so that a reader can tell whether the view was turned since. A setup that
+	 * is not listed was sampled along the image axes (or by a writer that records nothing).
+	 *
+	 * @return the rotations by setup; empty if no setup has one. As all readers here: what this JVM holds for the next save
+	 *         lies over the store.
+	 */
+	public static SortedMap< Integer, double[] > rotations( final URI baseDir, final Attributes array )
+	{
+		final InterestPointsZarrStore store = InterestPointsZarrStore.get( baseDir );
+
+		if ( !store.stagedArrays.storeArrayCounts( array.label(), array.timepoint(), array.name() ) )
+			return store.stagedArrays.rotations( array, new TreeMap<>() );
+
+		try ( final N5Reader reader = store.arraysOnDisk.reader() )
+		{
+			return store.stagedArrays.rotations( array, store.arraysOnDisk.rotations( reader, array ) );
+		}
+	}
+
+	/**
 	 * Reads one setup's rows of an array as stored (section 3 of the specification joins them to the points, see {@link #join}).
 	 *
 	 * @param baseDir the dataset directory (the store is {@code interestpoints.zarr} in it)
@@ -580,10 +604,24 @@ public class InterestPointArrays
 	 */
 	public static void writeSetup( final URI baseDir, final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final int columns )
 	{
+		writeSetup( baseDir, label, timepoint, name, setup, ids, values, columns, null );
+	}
+
+	/**
+	 * {@link #writeSetup(URI, String, int, String, int, int[], float[], int)} for rows whose cubes were sampled in the
+	 * registered frame.
+	 *
+	 * @param rotation the rotation part of the view's registration the cubes followed (3x3 row-major, local to global), kept
+	 *        with the rows ({@link #rotations}); null = along the image axes
+	 */
+	public static void writeSetup( final URI baseDir, final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final int columns, final double[] rotation )
+	{
 		if ( columns < 1 || values.length != (long) ids.length * columns )
 			throw new IllegalArgumentException( ids.length + " ids and " + values.length + " values do not make rows of " + columns + " columns" );
+		if ( rotation != null && rotation.length != 9 )
+			throw new IllegalArgumentException( "a rotation has 9 values (3x3, row-major), got " + rotation.length );
 
-		InterestPointsZarrStore.get( baseDir ).arraysOnDisk.stageRows( label, timepoint, name, setup, ids, values, columns );
+		InterestPointsZarrStore.get( baseDir ).arraysOnDisk.stageRows( label, timepoint, name, setup, ids, values, columns, rotation );
 	}
 
 	/**
@@ -708,6 +746,18 @@ public class InterestPointArrays
 	 */
 	public static void stageSetup( final URI baseDir, final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final int columns )
 	{
+		stageSetup( baseDir, label, timepoint, name, setup, ids, values, columns, null );
+	}
+
+	/**
+	 * {@link #stageSetup(URI, String, int, String, int, int[], float[], int)} for rows whose cubes were sampled in the
+	 * registered frame.
+	 *
+	 * @param rotation the rotation part of the view's registration the cubes followed (3x3 row-major, local to global), kept
+	 *        with the rows ({@link #rotations}); null = along the image axes
+	 */
+	public static void stageSetup( final URI baseDir, final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final int columns, final double[] rotation )
+	{
 		final Attributes array = attributes( baseDir, label, timepoint, name );
 
 		if ( array == null )
@@ -716,8 +766,10 @@ public class InterestPointArrays
 			throw new IllegalStateException( "The array '" + name + "' of label '" + label + "', tpId=" + timepoint + " has " + array.columns() + " columns, the rows have " + columns + "." );
 		if ( values.length != (long) ids.length * columns )
 			throw new IllegalArgumentException( ids.length + " ids and " + values.length + " values do not make rows of " + columns + " columns." );
+		if ( rotation != null && rotation.length != 9 )
+			throw new IllegalArgumentException( "a rotation has 9 values (3x3, row-major), got " + rotation.length + "." );
 
-		InterestPointsZarrStore.get( baseDir ).stagedArrays.rows( label, timepoint, name, setup, ids, values );
+		InterestPointsZarrStore.get( baseDir ).stagedArrays.rows( label, timepoint, name, setup, ids, values, rotation );
 	}
 
 	/**

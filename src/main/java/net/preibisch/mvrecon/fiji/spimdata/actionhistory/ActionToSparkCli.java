@@ -291,13 +291,14 @@ public class ActionToSparkCli
 		r.put( "filter-interestpoints", Collections.singletonList( filterRecipe ) );
 
 		// the embeddings of a label (Embed_Interest_Points): the model file and the array the rows go to; a filtered label is
-		// embedded through its base, which the command resolves itself
+		// embedded through its base, which the command resolves itself; registeredFrame is a flag (cubes along the registration)
 		final Recipe embedRecipe = new Recipe(
 				"embed-interestpoints", true,
 				new FlagGroup[]{ SELECTABLE_VIEWS },
 				new String[]{ "label", "-l" },
 				new String[]{ "model", "--model" },
 				new String[]{ "arrayName", "--arrayName" },
+				new String[]{ "registeredFrame", "--registeredFrame" },
 				new String[]{ "blockSize", "--blockSize" }
 		);
 		r.put( "embed-interestpoints", Collections.singletonList( embedRecipe ) );

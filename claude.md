@@ -371,6 +371,47 @@ Design and the staging format follow PR 108 (Lila, 2026-09); its global append-o
 per-(label, timepoint) groups (Stephan, 2026-10-23: fewer moving parts; whole-label changes dominate; a few test views go into
 a separate label). Test: `TestInterestPointsZarr`, `TestInterestPointStorage`.
 
+**Embeddings in the registered frame (2026-11-16).** A translation-invariant model cannot match views rotated against each
+other while every view's cubes follow its own image axes; pcmatch measured it on ds2 nuclei (45-degree steps,
+`GLOBALFRAME_HANDOFF.md`): 1,824 true correspondences with the cubes along the registration against 441 of the rotation-invariant
+model, which itself collapses under that resampling (76). Decisions (Stephan, 2026-11-15/16): an OPTION, off by default, for
+any model (not decided by the sidecar); the rows then sit on top of the registration, which is recorded and reported, never
+refused or recomputed ("it is up to the user"); only the rotation part steers the cubes, as pcmatch (de-skewing will come from
+an image loader, sheared registrations are no case to support).
+- Sampling (`PatchExtractor`, constructor argument `rotation`, row-major `R`, local to global): the grid index is a GLOBAL
+  offset `g = (i - r) d`, the local offset is `o = R^T g`, the level position `((x + o.x)/f0, (y + o.y ratioY)/f1,
+  (z + o.z ratioZ)/f2)` (anisotropy after the rotation); exactly pcmatch's `patches.extract_*( rotation = R^T )`. An identity
+  `R` (up to 1e-12, `isIdentity`) runs the old loop, so unrotated views give the same rows bit by bit.
+- `InterestPointEmbedding.rotationPart( model )` = pcmatch's `bigstitcher.rotation_part`: the polar factor `U V^T` of the 3x3
+  part by Jama's SVD, the last column of `U` flipped for a mirrored model; `angle( R )`, `angle( a, b )`.
+  `prepare / embedView / embedViews( ..., registeredFrame, ... )`, `Result.rotation` (set whenever the option is on, the
+  identity included; null = image axes), the view's log line names the frame and its angle; `registeredFrameNote( contract )`
+  warns once per run for a model whose sidecar says `rotation_invariant: true` (`Contract.rotationInvariant()`).
+- The rotation goes where the rows go, not into the array's meta (a Spark task's staging file is folded in by a later save,
+  also after a failed run; `zarr.json` is re-read for every read): `InterestPointArrays.writeSetup / stageSetup( ..., rotation )`,
+  staging file header version 2 (nine doubles before the payload offset; a file without one stays version 1),
+  `StagedArray.rotations`, and the table `gK/rotations` FLOAT64 [9, E] (NaN row = image axes) that a generation only has
+  when a setup has one, so arrays along the image axes are stored as before. Reader `InterestPointArrays.rotations( baseDir,
+  array )` (staged over store, like `rows`); tables per setup (pcmatch's layout) carry none. No `frame` string: a stored
+  rotation IS the registered frame.
+- `InterestPointEmbedding.checkFrame( data, labelMap, arrayName )` -> `FrameCheck( views, registered, turned, imageAxes )`:
+  nothing unless a selected view has a stored rotation; then the angle between each view's rotation part now and the stored
+  one (identity for a view sampled along the image axes), reported above `frameToleranceDegrees` = 1 (pcmatch: 2 / 4 / 8 / 15
+  degrees off cost 2 / 6 / 21 / 60 % of the correspondences, precision unchanged). `notes( name )` are printed by
+  `EmbeddingsGUI.parseDialog` and BigStitcher-Spark's matching driver; `EmbeddingsGUI.addQuery` names such arrays in a
+  message (not in the label choice, whose texts macros record), the Interest Point Explorer's cell reads "embedding 'x' 64-D,
+  registered frame". A translation changes nothing. Per view, not per pair: a global reorientation warns for every view.
+- GUI: checkbox "Sample_in_the_registered_frame" of all three "Compute Interest Point Embeddings" dialogs
+  (`Embed_Interest_Points.Parameters.registeredFrame`), history param `registeredFrame`, `ActionToSparkCli` renders the flag
+  `--registeredFrame` of BigStitcher-Spark's `embed-interestpoints`.
+- Tests: `TestInterestPointEmbedding.samplesCubesInTheRegisteredFrame` (pcmatch's quarter-turn convention exactly, identity
+  bit by bit, any rotation on a linear image), `rotationPartOfAModel`, `embeddingsInTheRegisteredFrame`,
+  `registeredFrameThroughThePlugin`; `TestInterestPointArrays.rotationsGoWithTheRows`. End to end (BigStitcher-Spark on
+  `~/Documents/pcmatch_data/skill_ds2_nuclei`, hub translation model, array `translation-registered`, GUI settings): 318 / 348 /
+  285 / 244 / 204 / 209 inliers on the six 45-degree pairs (pcmatch: 318 / 350 / 285 / 243 / 204 / 209), 20-63 on the 90-degree
+  pairs.
+- Not done: pcmatch stores no such rows (its `--frame global` is live only); a per-pair comparison.
+
 ## InterestPointExplorer GUI
 
 Visualizes interest points + correspondences over BDV. Used for visualization, correspondence inspection, registration QC, and interactive analysis.

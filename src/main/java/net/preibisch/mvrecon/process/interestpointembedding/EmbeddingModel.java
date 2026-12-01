@@ -97,6 +97,17 @@ public interface EmbeddingModel
 		/** @return whether the cubes may be read from pyramid levels finer than the detection's ({@code readFloor} "full") */
 		public boolean readsBelowDetection() { return readFloor.equals( "full" ); }
 
+		/**
+		 * @return whether the model was trained to be invariant to rotations ({@code config.rotation_invariant} of the sidecar,
+		 *         false if it does not say): such a model takes its cubes along the image axes, a resampling along the
+		 *         registration costs it its correspondences (pcmatch, 2026-11-16)
+		 */
+		public boolean rotationInvariant()
+		{
+			final JsonElement e = config.get( "rotation_invariant" );
+			return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isBoolean() && e.getAsBoolean();
+		}
+
 		/** @return the {@code model} object of the rows' meta, as pcmatch writes it: config, file (the checkpoint), fingerprint, plus the ONNX file */
 		public JsonObject metaModel()
 		{

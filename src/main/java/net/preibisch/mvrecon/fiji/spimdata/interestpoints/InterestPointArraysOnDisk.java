@@ -76,6 +76,7 @@ import util.URITools;
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/values  FLOAT32 [D, N]  the rows of all setups, in setup order
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/id      INT32   [1, N]  the ids of the points the rows belong to
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/entries INT64   [3, E]  setup, offset, count
+ * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/gK/rotations FLOAT64 [9, E] per entry the rotation its cubes were sampled along, NaN = the image axes; only if a setup has one
  * staging/&lt;millis&gt;_&lt;nanos&gt;_&lt;rnd&gt;.rows                 the rows of one setup, written directly (a Spark task), folded in by the next commit
  * &lt;enc label&gt;/tp&lt;T&gt;/arrays/&lt;name&gt;/setup&lt;S&gt;/{id, values}  the layout until 2026-11-14 and pcmatch's: one pair of tables per setup, read only
  * </pre>
@@ -97,6 +98,12 @@ import util.URITools;
  * when their rows are replaced or stale: a save does not move them into the generation by itself (Stephan, 2026-10-26:
  * a migration is an explicit action, not a side effect of a save), so an array may hold both.
  *
+ * <b>The rotation of a setup's rows</b> (2026-11-16): rows whose cubes were sampled in the registered frame carry the
+ * rotation part of the view's registration they followed (3x3, row-major, local to global), so that a reader can tell
+ * whether the view was turned since. It goes where the rows go: the header of a staging file (version 2; a file without
+ * one is version 1, as before), the holder in memory, and the table {@code rotations} of the generation, which exists
+ * only if a setup has one (an array sampled along the image axes is stored as before). Tables per setup carry none.
+ *
  * Every read goes to the files through a fresh reader (as before) and reads the array's generation from its
  * {@code zarr.json}; only the index of a generation, which never changes, is kept per JVM. No chunk is cached. A read
  * that a commit overtakes (the generation it was reading is gone) is repeated once.
@@ -109,12 +116,17 @@ final class InterestPointArraysOnDisk
 	static final int ROWS_MAGIC = 0x49504152; // "IPAR"
 	static final int ROWS_VERSION = 1;
 
+	/** a staging file whose rows carry the rotation their cubes were sampled along: nine doubles before the payload offset */
+	static final int ROWS_VERSION_ROTATION = 2;
+
 	static final String ATTR_GENERATION = "generation";
 	static final String ENTRIES = "entries";
 	static final int ENTRY_COLUMNS = 3;
+	static final String ROTATIONS = "rotations";
+	static final int ROTATION_COLUMNS = 9;
 
-	/** the header of a staging file: the rows of one setup of one array, written directly */
-	record StagedRows( String file, String label, int timepoint, String name, int setup, int columns, int rows, int payload )
+	/** the header of a staging file: the rows of one setup of one array, written directly; {@code rotation} = the rotation their cubes were sampled along, null = the image axes */
+	record StagedRows( String file, String label, int timepoint, String name, int setup, int columns, int rows, int payload, double[] rotation )
 	{
 		ArrayKey key() { return new ArrayKey( label, timepoint, name ); }
 	}
@@ -122,10 +134,10 @@ final class InterestPointArraysOnDisk
 	/** where the rows of a setup are in the tables of a generation */
 	record Entry( long offset, int count ) {}
 
-	/** the generation of an array: -1 = it has none (no rows committed in this layout) */
-	record Index( long generation, String dataPath, Map< Integer, Entry > entries, DatasetAttributes valuesAttrs, DatasetAttributes idAttrs )
+	/** the generation of an array: -1 = it has none (no rows committed in this layout); {@code rotations} by setup, for the setups that have one */
+	record Index( long generation, String dataPath, Map< Integer, Entry > entries, Map< Integer, double[] > rotations, DatasetAttributes valuesAttrs, DatasetAttributes idAttrs )
 	{
-		static final Index NONE = new Index( -1, null, Map.of(), null, null );
+		static final Index NONE = new Index( -1, null, Map.of(), Map.of(), null, null );
 
 		boolean exists() { return generation >= 0; }
 
@@ -251,7 +263,21 @@ final class InterestPointArraysOnDisk
 		for ( int row = 0; row < rows.length; row += ENTRY_COLUMNS )
 			entries.put( (int) rows[ row ], new Entry( rows[ row + 1 ], (int) rows[ row + 2 ] ) );
 
-		return new Index( generation, data, entries, reader.getDatasetAttributes( data + "/" + InterestPointArrays.VALUES ), reader.getDatasetAttributes( data + "/" + InterestPointArrays.ID ) );
+		// the rotations of the entries, in their order; the table exists only if a setup has one
+		final Map< Integer, double[] > rotations = new HashMap<>();
+		if ( reader.datasetExists( data + "/" + ROTATIONS ) )
+		{
+			final double[] values = InterestPointsZarrStore.readDoubles( reader, data + "/" + ROTATIONS, ROTATION_COLUMNS );
+
+			if ( values.length / ROTATION_COLUMNS != rows.length / ENTRY_COLUMNS )
+				throw new IllegalStateException( "'" + data + "/" + ROTATIONS + "' of '" + container() + "' has " + ( values.length / ROTATION_COLUMNS ) + " rows, the entries have " + ( rows.length / ENTRY_COLUMNS ) + ", stopping." );
+
+			for ( int entry = 0; entry * ROTATION_COLUMNS < values.length; ++entry )
+				if ( !Double.isNaN( values[ entry * ROTATION_COLUMNS ] ) )
+					rotations.put( (int) rows[ entry * ENTRY_COLUMNS ], Arrays.copyOfRange( values, entry * ROTATION_COLUMNS, ( entry + 1 ) * ROTATION_COLUMNS ) );
+		}
+
+		return new Index( generation, data, entries, rotations, reader.getDatasetAttributes( data + "/" + InterestPointArrays.VALUES ), reader.getDatasetAttributes( data + "/" + InterestPointArrays.ID ) );
 	}
 
 	private static String dataPath( final String arrayPath, final long generation ) { return arrayPath + "/g" + generation; }
@@ -314,6 +340,33 @@ final class InterestPointArraysOnDisk
 				rows.put( staged.setup(), (long) staged.rows() );
 
 		return rows;
+	}
+
+	/**
+	 * @param reader a reader of the container ({@link #reader()}), null if the dataset has none
+	 * @return the rotation the cubes of a setup's rows were sampled along, by setup, for the setups whose rows (wherever
+	 *         they are, as {@link #rows}) carry one; tables per setup carry none
+	 */
+	SortedMap< Integer, double[] > rotations( final N5Reader reader, final Attributes array )
+	{
+		final TreeMap< Integer, double[] > rotations = new TreeMap<>();
+
+		if ( reader == null )
+			return rotations;
+
+		rotations.putAll( retrying( () -> index( reader, array ) ).rotations() );
+		rotations.keySet().removeAll( perSetupRows( reader, array.path() ).keySet() );
+
+		for ( final StagedRows staged : staged( false ) ) // chronological: a later file wins
+			if ( staged.key().equals( new ArrayKey( array.label(), array.timepoint(), array.name() ) ) && staged.columns() == array.columns() )
+			{
+				if ( staged.rotation() == null )
+					rotations.remove( staged.setup() );
+				else
+					rotations.put( staged.setup(), staged.rotation() );
+			}
+
+		return rotations;
 	}
 
 	/**
@@ -482,8 +535,8 @@ final class InterestPointArraysOnDisk
 		final int magic = in.readInt();
 		final int version = in.readInt();
 
-		if ( magic != ROWS_MAGIC || version != ROWS_VERSION )
-			throw new IOException( "'" + file + "' is no staging file of per-point rows of version " + ROWS_VERSION + " (magic " + Integer.toHexString( magic ) + ", version " + version + ")" );
+		if ( magic != ROWS_MAGIC || ( version != ROWS_VERSION && version != ROWS_VERSION_ROTATION ) )
+			throw new IOException( "'" + file + "' is no staging file of per-point rows of version " + ROWS_VERSION + " or " + ROWS_VERSION_ROTATION + " (magic " + Integer.toHexString( magic ) + ", version " + version + ")" );
 
 		final String label = in.readUTF();
 		final int timepoint = in.readInt();
@@ -491,12 +544,21 @@ final class InterestPointArraysOnDisk
 		final int setup = in.readInt();
 		final int columns = in.readInt();
 		final int rows = in.readInt();
+
+		double[] rotation = null;
+		if ( version == ROWS_VERSION_ROTATION )
+		{
+			rotation = new double[ ROTATION_COLUMNS ];
+			for ( int i = 0; i < ROTATION_COLUMNS; ++i )
+				rotation[ i ] = in.readDouble();
+		}
+
 		final int payload = in.readInt();
 
 		if ( columns < 1 || rows < 0 )
 			throw new IOException( "'" + file + "' announces " + rows + " rows of " + columns + " columns" );
 
-		return new StagedRows( file, label, timepoint, name, setup, columns, rows, payload );
+		return new StagedRows( file, label, timepoint, name, setup, columns, rows, payload, rotation );
 	}
 
 	/** @return the rows of a staging file, null if the file is gone (another JVM committed and deleted it) */
@@ -610,8 +672,10 @@ final class InterestPointArraysOnDisk
 	/**
 	 * Writes the rows of one setup as a staging file: they are the setup's rows for every reader from now on (replacing
 	 * those the array holds) and move into the array's tables with the next commit.
+	 *
+	 * @param rotation the rotation the cubes of the rows were sampled along (3x3 row-major), null = along the image axes
 	 */
-	void stageRows( final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final int columns )
+	void stageRows( final String label, final int timepoint, final String name, final int setup, final int[] ids, final float[] values, final int columns, final double[] rotation )
 	{
 		final Attributes array = attributes( label, timepoint, name );
 
@@ -627,13 +691,16 @@ final class InterestPointArraysOnDisk
 			try ( final DataOutputStream out = new DataOutputStream( header ) )
 			{
 				out.writeInt( ROWS_MAGIC );
-				out.writeInt( ROWS_VERSION );
+				out.writeInt( rotation == null ? ROWS_VERSION : ROWS_VERSION_ROTATION );
 				out.writeUTF( label );
 				out.writeInt( timepoint );
 				out.writeUTF( name );
 				out.writeInt( setup );
 				out.writeInt( columns );
 				out.writeInt( ids.length );
+				if ( rotation != null )
+					for ( int i = 0; i < ROTATION_COLUMNS; ++i )
+						out.writeDouble( rotation[ i ] );
 				out.writeInt( header.size() + 4 ); // where the rows start: after this field
 			}
 
@@ -654,7 +721,7 @@ final class InterestPointArraysOnDisk
 
 			synchronized ( this )
 			{
-				stagingFiles.put( fileName, new StagedRows( fileName, label, timepoint, name, setup, columns, ids.length, header.size() ) );
+				stagingFiles.put( fileName, new StagedRows( fileName, label, timepoint, name, setup, columns, ids.length, header.size(), rotation == null ? null : rotation.clone() ) );
 			}
 		}
 		catch ( final IOException e )
@@ -890,11 +957,20 @@ final class InterestPointArraysOnDisk
 				final int shardRows = old.exists() ? old.valuesAttrs().getBlockSize()[ 1 ] : InterestPointsZarrStore.roundUp( Math.max( chunkRows, InterestPointArrays.defaultShardRows ), chunkRows );
 
 				final long[] entries = new long[ ENTRY_COLUMNS * sources.size() ];
+				final double[] rotations = new double[ ROTATION_COLUMNS * sources.size() ]; // the rotation of a setup's rows goes where they go
+				Arrays.fill( rotations, Double.NaN );
+				boolean anyRotation = false;
 				long rows = 0;
 				int i = 0;
 				for ( final Map.Entry< Integer, Object > e : sources.entrySet() )
 				{
 					final int count = e.getValue() instanceof Entry ? ( (Entry) e.getValue() ).count() : e.getValue() instanceof StagedRows ? ( (StagedRows) e.getValue() ).rows() : held.ids.get( e.getKey() ).length;
+					final double[] rotation = e.getValue() instanceof Entry ? old.rotations().get( e.getKey() ) : e.getValue() instanceof StagedRows ? ( (StagedRows) e.getValue() ).rotation() : held.rotations.get( e.getKey() );
+					if ( rotation != null )
+					{
+						System.arraycopy( rotation, 0, rotations, ROTATION_COLUMNS * ( i / ENTRY_COLUMNS ), ROTATION_COLUMNS );
+						anyRotation = true;
+					}
 					entries[ i++ ] = e.getKey();
 					entries[ i++ ] = rows;
 					entries[ i++ ] = count;
@@ -974,6 +1050,10 @@ final class InterestPointArraysOnDisk
 					valuesWriter.finish();
 					idWriter.finish();
 					InterestPointsZarrStore.writeLongs( zarr, data + "/" + ENTRIES, ENTRY_COLUMNS, entries );
+
+					// no table if no setup's cubes followed a rotation: such an array is stored as it always was
+					if ( anyRotation )
+						InterestPointsZarrStore.writeDoubles( zarr, data + "/" + ROTATIONS, ROTATION_COLUMNS, rotations );
 				}
 				catch ( final RuntimeException e )
 				{

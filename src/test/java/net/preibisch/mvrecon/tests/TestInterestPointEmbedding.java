@@ -37,10 +37,12 @@ import java.io.File;
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.SortedSet;
@@ -52,11 +54,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import ij.Macro;
+import mpicbg.spim.data.registration.ViewRegistration;
+import mpicbg.spim.data.registration.ViewTransformAffine;
 import mpicbg.spim.data.sequence.FinalVoxelDimensions;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.img.array.ArrayImg;
 import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.img.basictypeaccess.array.FloatArray;
+import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.real.FloatType;
 import net.preibisch.mvrecon.SimulateUtil;
 import net.preibisch.mvrecon.fiji.plugin.Embed_Interest_Points;
@@ -67,6 +72,7 @@ import net.preibisch.mvrecon.fiji.plugin.interestpointregistration.parameters.Ba
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionRecord;
+import net.preibisch.mvrecon.fiji.spimdata.actionhistory.ActionToSparkCli;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.interestpoint.InterestPointTableModel;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointArrays;
@@ -81,6 +87,7 @@ import net.preibisch.mvrecon.process.interestpointembedding.DetectionScale;
 import net.preibisch.mvrecon.process.interestpointembedding.EmbeddingModel;
 import net.preibisch.mvrecon.process.interestpointembedding.EmbeddingModel.Contract;
 import net.preibisch.mvrecon.process.interestpointembedding.InterestPointEmbedding;
+import net.preibisch.mvrecon.process.interestpointembedding.InterestPointEmbedding.FrameCheck;
 import net.preibisch.mvrecon.process.interestpointembedding.InterestPointEmbedding.Result;
 import net.preibisch.mvrecon.process.interestpointembedding.PatchExtractor;
 import net.preibisch.mvrecon.process.interestpointembedding.PatchExtractor.Pyramid;
@@ -90,7 +97,9 @@ import net.preibisch.mvrecon.process.interestpointembedding.PatchExtractor.Pyram
  * cubes (pcmatch's rules on a synthetic image), and the whole chain on the simulated beads: the points of a label embedded
  * block by block (sequentially and on a pool) and stored as the per-point array the matcher reads back by the count rule,
  * the replacement of an array of another model, several views on one pool, a filtered label through its base, and the plugin
- * with a tiny ONNX model.
+ * with a tiny ONNX model. The registered frame (2026-11-16): cubes that follow the rotation of a view's registration
+ * (pcmatch's convention), the rotation part of a model, the rotation stored with the rows and the check that tells which
+ * views were turned since.
  */
 public class TestInterestPointEmbedding
 {
@@ -151,7 +160,7 @@ public class TestInterestPointEmbedding
 		// ds1's pyramid and detection: the five extents of the real model read levels 1, 1, 1, 2, 2
 		final Pyramid pyramid = new Pyramid( new double[][] { { 1, 1, 1 }, { 2, 2, 1 }, { 4, 4, 2 } }, level -> null );
 		final Contract contract = contract( new double[] { 5, 8, 13, 20, 30 }, 16, 64, "fp", "detection" );
-		final PatchExtractor floored = new PatchExtractor( pyramid, new double[] { 0.45, 0.45, 2.0 }, new DetectionScale( 3.6, 2 ), contract, false );
+		final PatchExtractor floored = new PatchExtractor( pyramid, new double[] { 0.45, 0.45, 2.0 }, new DetectionScale( 3.6, 2 ), contract, false, null );
 		assertEquals( 1, floored.getFloorLevel() );
 		final int[] levels = new int[ 5 ];
 		for ( int c = 0; c < 5; ++c )
@@ -161,7 +170,7 @@ public class TestInterestPointEmbedding
 		assertEquals( 6.75, floored.spacing( 30, 3.6 ), 1e-9 );
 
 		// read floor "full": the finest level that fits
-		final PatchExtractor full = new PatchExtractor( pyramid, new double[] { 0.45, 0.45, 2.0 }, new DetectionScale( 3.6, 2 ), contract( new double[] { 5, 8, 13, 20, 30 }, 16, 64, "fp", "full" ), false );
+		final PatchExtractor full = new PatchExtractor( pyramid, new double[] { 0.45, 0.45, 2.0 }, new DetectionScale( 3.6, 2 ), contract( new double[] { 5, 8, 13, 20, 30 }, 16, 64, "fp", "full" ), false, null );
 		assertEquals( 0, full.getFloorLevel() );
 		assertEquals( 0, full.levelOf( 1.125 ) );
 		assertEquals( 0, full.levelOf( 1.8 ) );
@@ -169,7 +178,7 @@ public class TestInterestPointEmbedding
 		assertEquals( 2, full.levelOf( 4.5 ) );
 
 		// a detection coarser than every level: the coarsest
-		assertEquals( 2, new PatchExtractor( pyramid, new double[] { 1, 1, 1 }, new DetectionScale( 16, 8 ), contract, false ).getFloorLevel() );
+		assertEquals( 2, new PatchExtractor( pyramid, new double[] { 1, 1, 1 }, new DetectionScale( 16, 8 ), contract, false, null ).getFloorLevel() );
 
 		// the sigma of a point: the label's without the attribute, max( own, label's ) quantised to 2^(1/12) with it
 		final InterestPoint small = new InterestPoint( 0, new double[] { 1, 1, 1 }, 0.1f, 2.0f, 100f );
@@ -177,7 +186,7 @@ public class TestInterestPointEmbedding
 		final InterestPoint none = new InterestPoint( 2, new double[] { 1, 1, 1 }, 0.1f, Float.NaN, 100f );
 		assertEquals( 3.6, floored.sigmaOf( small ), 1e-9 );
 		assertEquals( 3.6, floored.sigmaOf( large ), 1e-9 );
-		final PatchExtractor perPoint = new PatchExtractor( pyramid, new double[] { 0.45, 0.45, 2.0 }, new DetectionScale( 3.6, 2 ), contract, true );
+		final PatchExtractor perPoint = new PatchExtractor( pyramid, new double[] { 0.45, 0.45, 2.0 }, new DetectionScale( 3.6, 2 ), contract, true, null );
 		assertEquals( PatchExtractor.quantise( 3.6 ), perPoint.sigmaOf( small ), 1e-9 );
 		assertEquals( PatchExtractor.quantise( 20 ), perPoint.sigmaOf( large ), 1e-9 );
 		assertEquals( PatchExtractor.quantise( 3.6 ), perPoint.sigmaOf( none ), 1e-9 );
@@ -201,7 +210,7 @@ public class TestInterestPointEmbedding
 
 		// extent 4 x sigma 2 = cube of 8 px, 4 samples per edge: spacing 2 px in x and y, 1 voxel in z (voxel size 1, 1, 2)
 		final Contract contract = contract( new double[] { 4 }, 4, 2, "fp", "detection" );
-		final PatchExtractor extractor = new PatchExtractor( pyramid, new double[] { 1, 1, 2 }, new DetectionScale( 2, 1 ), contract, false );
+		final PatchExtractor extractor = new PatchExtractor( pyramid, new double[] { 1, 1, 2 }, new DetectionScale( 2, 1 ), contract, false, null );
 		final PatchExtractor.Sampler sampler = extractor.sampler();
 
 		final float[] patches = new float[ 2 * contract.patchSize() ];
@@ -244,6 +253,325 @@ public class TestInterestPointEmbedding
 		pool.shutdown();
 		assertArrayEquals( sequential, parallel );
 		assertEquals( 6, sequential.length );
+	}
+
+	/** the cubes in the registered frame: pcmatch's convention for a quarter turn, the identity bit by bit, any rotation on a linear image */
+	@Test
+	public void samplesCubesInTheRegisteredFrame() throws Exception
+	{
+		// a random image, so that a sample tells where it was taken
+		final long[] size = { 20, 20, 12 };
+		final ArrayImg< FloatType, FloatArray > img = ArrayImgs.floats( size );
+		final Random rnd = new Random( 42 );
+		for ( final FloatType t : img )
+			t.set( rnd.nextFloat() );
+		final Pyramid pyramid = new Pyramid( new double[][] { { 1, 1, 1 } }, level -> img );
+
+		// as samplesCubes: a cube of 8 px, 4 samples per edge, spacing 2 px in x and y, 1 voxel in z (voxel size 1, 1, 2)
+		final Contract contract = contract( new double[] { 4 }, 4, 2, "fp", "detection" );
+		final DetectionScale scale = new DetectionScale( 2, 1 );
+		final double[] voxelSize = { 1, 1, 2 };
+		final InterestPoint point = new InterestPoint( 0, new double[] { 10.25, 9.5, 6.0 } );
+		final int p = 4, n = contract.patchSize();
+
+		final PatchExtractor axes = new PatchExtractor( pyramid, voxelSize, scale, contract, false, null );
+		assertNull( axes.getRotation() );
+		final float[] plain = new float[ n ];
+		axes.sampler().extract( point, plain, 0 );
+
+		// the identity, also up to rounding (the rotation part of an unrotated registration), samples as no rotation does, bit by bit
+		final double[] one = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+		final PatchExtractor identity = new PatchExtractor( pyramid, voxelSize, scale, contract, false, one );
+		assertArrayEquals( one, identity.getRotation() );
+		final float[] same = new float[ n ];
+		identity.sampler().extract( point, same, 0 );
+		assertArrayEquals( plain, same );
+		Arrays.fill( same, 0 );
+		new PatchExtractor( pyramid, voxelSize, scale, contract, false, new double[] { 1, 1e-14, 0, -1e-14, 1, 0, 0, 0, 1 } ).sampler().extract( point, same, 0 );
+		assertArrayEquals( plain, same );
+
+		// pcmatch's convention (test_rotation_convention_quarter_turn): R = Rz( +90 deg ), local to global, vx == vy;
+		// rotated[ iz ][ iy ][ ix ] == plain[ iz ][ p - 1 - ix ][ iy ], the same positions, so the same values exactly
+		final float[] rotated = new float[ n ];
+		new PatchExtractor( pyramid, voxelSize, scale, contract, false, new double[] { 0, -1, 0, 1, 0, 0, 0, 0, 1 } ).sampler().extract( point, rotated, 0 );
+		for ( int iz = 0; iz < p; ++iz )
+			for ( int iy = 0; iy < p; ++iy )
+				for ( int ix = 0; ix < p; ++ix )
+					assertEquals( plain[ ( iz * p + ( p - 1 - ix ) ) * p + iy ], rotated[ ( iz * p + iy ) * p + ix ], "sample " + ix + "," + iy + "," + iz );
+		assertFalse( Arrays.equals( plain, rotated ) );
+
+		// any rotation, on the linear image (value = x + 10 y + 100 z): the global offset g of a grid index is the local offset
+		// R^T g, and the voxel anisotropy applies after the rotation. 30 degrees about y mixes x and the coarser z.
+		final ArrayImg< FloatType, FloatArray > linear = ArrayImgs.floats( size );
+		final net.imglib2.Cursor< FloatType > cursor = linear.localizingCursor();
+		while ( cursor.hasNext() )
+		{
+			cursor.fwd();
+			cursor.get().set( cursor.getIntPosition( 0 ) + 10 * cursor.getIntPosition( 1 ) + 100 * cursor.getIntPosition( 2 ) );
+		}
+		final double c = Math.cos( Math.toRadians( 30 ) ), sn = Math.sin( Math.toRadians( 30 ) );
+		final double[] R = { c, 0, sn, 0, 1, 0, -sn, 0, c };
+		final float[] turned = new float[ n ];
+		new PatchExtractor( new Pyramid( new double[][] { { 1, 1, 1 } }, level -> linear ), voxelSize, scale, contract, false, R ).sampler().extract( point, turned, 0 );
+		int i = 0;
+		for ( int iz = 0; iz < p; ++iz )
+			for ( int iy = 0; iy < p; ++iy )
+				for ( int ix = 0; ix < p; ++ix )
+				{
+					final double gx = ( ix - 1.5 ) * 2, gy = ( iy - 1.5 ) * 2, gz = ( iz - 1.5 ) * 2;
+					final double ox = R[ 0 ] * gx + R[ 3 ] * gy + R[ 6 ] * gz, oy = R[ 1 ] * gx + R[ 4 ] * gy + R[ 7 ] * gz, oz = R[ 2 ] * gx + R[ 5 ] * gy + R[ 8 ] * gz;
+					final double x = 10.25 + ox, y = 9.5 + oy, z = 6.0 + oz * 0.5;
+					assertEquals( x + 10 * y + 100 * z, turned[ i++ ], 1e-3, "sample " + ix + "," + iy + "," + iz );
+				}
+
+		// a rotation is 3x3 and finite
+		assertThrows( IllegalArgumentException.class, () -> new PatchExtractor( pyramid, voxelSize, scale, contract, false, new double[ 4 ] ) );
+		assertThrows( IllegalArgumentException.class, () -> new PatchExtractor( pyramid, voxelSize, scale, contract, false, new double[] { 1, 0, 0, 0, Double.NaN, 0, 0, 0, 1 } ) );
+	}
+
+	static AffineTransform3D affine( final double... rowMajor3x3 )
+	{
+		final AffineTransform3D t = new AffineTransform3D();
+		t.set( rowMajor3x3[ 0 ], rowMajor3x3[ 1 ], rowMajor3x3[ 2 ], 17.5, rowMajor3x3[ 3 ], rowMajor3x3[ 4 ], rowMajor3x3[ 5 ], -4, rowMajor3x3[ 6 ], rowMajor3x3[ 7 ], rowMajor3x3[ 8 ], 250 );
+		return t;
+	}
+
+	/** the rotation of a registration as pcmatch's rotation_part takes it: the polar factor, exact for rotation x calibration, a proper rotation for a mirrored model */
+	@Test
+	public void rotationPartOfAModel()
+	{
+		final double c = Math.cos( Math.toRadians( 45 ) ), s = Math.sin( Math.toRadians( 45 ) );
+		final double[] rz45 = { c, -s, 0, s, c, 0, 0, 0, 1 };
+
+		// calibration only: the identity (up to rounding: the cubes are then sampled as along the image axes), whatever the translation
+		final double[] calibration = InterestPointEmbedding.rotationPart( affine( 1, 0, 0, 0, 1, 0, 0, 0, 4.44 ) );
+		assertArrayEquals( new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, calibration, 1e-12 );
+		assertTrue( PatchExtractor.isIdentity( calibration ) );
+		assertEquals( 0, InterestPointEmbedding.angle( calibration ), 1e-5 );
+
+		// rotation x calibration: the rotation, exactly
+		final double[] rotated = InterestPointEmbedding.rotationPart( affine( c, -s, 0, s, c, 0, 0, 0, 3.5 ) );
+		assertArrayEquals( rz45, rotated, 1e-12 );
+		assertEquals( 45, InterestPointEmbedding.angle( rotated ), 1e-9 );
+		assertEquals( 45, InterestPointEmbedding.angle( calibration, rotated ), 1e-9 );
+		assertEquals( 0, InterestPointEmbedding.angle( rotated, rotated ), 1e-5 );
+
+		// the small shear and scale of an affine refinement move it by well under a degree
+		final double[] refined = InterestPointEmbedding.rotationPart( affine( 1.002 * c, -s + 0.003, 0.001, s, 0.998 * c, -0.002, 0.001, 0, 3.5 ) );
+		assertTrue( InterestPointEmbedding.angle( rotated, refined ) < 0.5 );
+		assertTrue( InterestPointEmbedding.angle( rotated, refined ) > 0 );
+
+		// a mirrored model: the proper rotation of the un-mirrored frame (here x is mirrored and scaled least, so the last column of U flips it back)
+		final double[] mirrored = InterestPointEmbedding.rotationPart( affine( -c, -2 * s, 0, -s, 2 * c, 0, 0, 0, 3 ) );
+		assertArrayEquals( rz45, mirrored, 1e-9 );
+	}
+
+	/**
+	 * Rows in the registered frame: the rotation part of each view's registration goes with its rows (also through the
+	 * save), a translation changes nothing, a view turned since is reported with its angle and still matched, a view
+	 * embedded along the image axes among them is reported with its rotation, and the explorer names the frame.
+	 */
+	@Test
+	public void embeddingsInTheRegisteredFrame() throws Exception
+	{
+		final File xml = tempDir.resolve( "dataset.xml" ).toFile();
+		final SpimData2 data = beads( xml );
+		final URI baseDir = data.getBasePathURI();
+		final List< ViewId > views = viewsWith( data, LABEL );
+		assertEquals( 3, views.size() );
+
+		final Contract contract = contract( new double[] { 2, 4 }, 4, 3, "model-a", "detection" );
+		final MeanModel model = new MeanModel( contract );
+		final String name = "registered";
+
+		final HashMap< ViewId, HashMap< String, Double > > labelMap = new HashMap<>();
+		for ( final ViewId v : views )
+		{
+			labelMap.put( v, new HashMap<>() );
+			labelMap.get( v ).put( LABEL, 1.0 );
+		}
+
+		// the metadata rotations of a multi-view acquisition: the views are turned by 0, 30 and 75 degrees about y (no quarter
+		// turn: the isotropic cube maps onto itself under it, and the test model only takes the mean of a cube)
+		final double[] turns = { 0, 30, 75 };
+		for ( int i = 1; i < 3; ++i )
+		{
+			final AffineTransform3D rotation = new AffineTransform3D();
+			rotation.rotate( 1, Math.toRadians( turns[ i ] ) );
+			data.getViewRegistrations().getViewRegistration( views.get( i ) ).preconcatenateTransform( new ViewTransformAffine( "angle", rotation ) );
+		}
+		final double[] angles = new double[ 3 ];
+		for ( int i = 0; i < 3; ++i )
+			angles[ i ] = InterestPointEmbedding.angle( InterestPointEmbedding.rotationPart( data, views.get( 0 ) ), InterestPointEmbedding.rotationPart( data, views.get( i ) ) );
+		assertArrayEquals( turns, angles, 1e-4 );
+
+		// along the image axes: no rotation with the rows, and nothing to check, however the views are rotated
+		InterestPointEmbedding.prepareArray( baseDir, LABEL, 0, name, contract, "test" );
+		final HashMap< ViewId, float[] > alongAxes = new HashMap<>();
+		for ( final ViewId v : views )
+		{
+			final Result result = InterestPointEmbedding.embedView( data, v, LABEL, model, false, 7, null );
+			assertNull( result.rotation() );
+			InterestPointEmbedding.write( baseDir, name, result );
+			alongAxes.put( v, result.values() );
+		}
+		final Attributes array = InterestPointArrays.attributes( baseDir, LABEL, 0, name );
+		assertTrue( InterestPointArrays.rotations( baseDir, array ).isEmpty() );
+		FrameCheck check = InterestPointEmbedding.checkFrame( data, labelMap, name );
+		assertEquals( 3, check.views() );
+		assertEquals( 0, check.registered() );
+		assertTrue( check.upToDate() );
+		assertTrue( check.notes( name ).isEmpty() );
+		assertFalse( InterestPointTableModel.computeAttributes( data.getViewInterestPoints(), views, LABEL ).text.contains( "registered frame" ) );
+
+		// in the registered frame: the rotation part of the view's registration goes with its rows; the cubes of a rotated view are others
+		for ( final ViewId v : views )
+		{
+			final Result result = InterestPointEmbedding.embedView( data, v, LABEL, model, true, 7, null );
+			assertArrayEquals( InterestPointEmbedding.rotationPart( data, v ), result.rotation() );
+			InterestPointEmbedding.write( baseDir, name, result );
+			assertEquals( PatchExtractor.isIdentity( result.rotation() ), Arrays.equals( alongAxes.get( v ), result.values() ), "view " + v.getViewSetupId() );
+		}
+		assertFalse( PatchExtractor.isIdentity( InterestPointEmbedding.rotationPart( data, views.get( 1 ) ) ) );
+		SortedMap< Integer, double[] > rotations = InterestPointArrays.rotations( baseDir, array );
+		assertEquals( 3, rotations.size() );
+		for ( final ViewId v : views )
+			assertArrayEquals( InterestPointEmbedding.rotationPart( data, v ), rotations.get( v.getViewSetupId() ) );
+		check = InterestPointEmbedding.checkFrame( data, labelMap, name );
+		assertEquals( 3, check.registered() );
+		assertTrue( check.upToDate() );
+		assertTrue( InterestPointTableModel.computeAttributes( data.getViewInterestPoints(), views, LABEL ).text.contains( "embedding 'registered' 3-D, registered frame" ) );
+
+		// the save moves the rows into the array's table, their rotations with them
+		new XmlIoSpimData2().save( data, xml.toURI() );
+		rotations = InterestPointArrays.rotations( baseDir, array );
+		assertEquals( 3, rotations.size() );
+		for ( final ViewId v : views )
+			assertArrayEquals( InterestPointEmbedding.rotationPart( data, v ), rotations.get( v.getViewSetupId() ) );
+
+		// a translation changes nothing
+		final AffineTransform3D shift = new AffineTransform3D();
+		shift.translate( 12.5, -3, 7 );
+		data.getViewRegistrations().getViewRegistration( views.get( 0 ) ).preconcatenateTransform( new ViewTransformAffine( "shift", shift ) );
+		assertTrue( InterestPointEmbedding.checkFrame( data, labelMap, name ).upToDate() );
+
+		// neither does a turn below the tolerance (a rigid or affine refinement)
+		final ViewRegistration second = data.getViewRegistrations().getViewRegistration( views.get( 1 ) );
+		final AffineTransform3D slightly = new AffineTransform3D();
+		slightly.rotate( 0, Math.toRadians( 0.5 ) );
+		second.preconcatenateTransform( new ViewTransformAffine( "refined", slightly ) );
+		assertTrue( InterestPointEmbedding.checkFrame( data, labelMap, name ).upToDate() );
+		second.getTransformList().remove( 0 );
+		second.updateModel();
+
+		// a view turned by 10 degrees since: reported with the angle, and matched as it is
+		final AffineTransform3D turn = new AffineTransform3D();
+		turn.rotate( 2, Math.toRadians( 10 ) );
+		second.preconcatenateTransform( new ViewTransformAffine( "turned by hand", turn ) );
+		check = InterestPointEmbedding.checkFrame( data, labelMap, name );
+		assertFalse( check.upToDate() );
+		assertEquals( Set.of( views.get( 1 ) ), check.turned().keySet() );
+		assertEquals( 10, check.turned().get( views.get( 1 ) ), 1e-6 );
+		assertTrue( check.imageAxes().isEmpty() );
+		assertEquals( 1, check.notes( name ).size() );
+		assertTrue( check.notes( name ).get( 0 ).contains( "'registered' of 1 of 3 view(s) were sampled in the registered frame, and these views were turned since by 10.0 degrees" ), check.notes( name ).get( 0 ) );
+		final ViewInterestPointLists lists = data.getViewInterestPoints().getViewInterestPointLists( views.get( 1 ) );
+		assertEquals( lists.getInterestPointList( LABEL ).getInterestPointsCopy().size(), InterestPointArrays.vectors( lists, LABEL, name ).size() );
+
+		// the registration: the array is offered as before, and the matcher's dialog names the frame and that a view left it
+		final EmbeddingsGUI gui = new EmbeddingsGUI( data );
+		assertTrue( gui.prepareQuery( data, views, labelMap ) );
+		assertEquals( Set.of( views.get( 1 ) ), gui.frameChecks().get( name ).turned().keySet() );
+		if ( !GraphicsEnvironment.isHeadless() )
+		{
+			final ij.gui.GenericDialog gd = new ij.gui.GenericDialog( "test" );
+			gui.addQuery( gd );
+			final StringBuilder messages = new StringBuilder();
+			for ( final java.awt.Component component : gd.getComponents() )
+				if ( component instanceof java.awt.Label )
+					messages.append( ( (java.awt.Label) component ).getText() ).append( '\n' );
+			assertTrue( messages.toString().contains( "'registered' was sampled in the registered frame (it follows the rotation the views had then): 1 of 3 view(s) do not have that orientation any more" ), messages.toString() );
+			gd.dispose();
+		}
+
+		// a view embedded again along the image axes while the others follow the registration: it is rotated against their frame
+		final ViewId third = views.get( 2 );
+		InterestPointEmbedding.write( baseDir, name, InterestPointEmbedding.embedView( data, third, LABEL, model, false, 7, null ) );
+		assertEquals( Set.of( views.get( 0 ).getViewSetupId(), views.get( 1 ).getViewSetupId() ), InterestPointArrays.rotations( baseDir, array ).keySet() );
+		check = InterestPointEmbedding.checkFrame( data, labelMap, name );
+		assertEquals( 2, check.registered() );
+		assertEquals( Set.of( third ), check.imageAxes().keySet() );
+		assertEquals( InterestPointEmbedding.angle( InterestPointEmbedding.rotationPart( data, third ) ), check.imageAxes().get( third ), 1e-9 );
+		assertEquals( Set.of( views.get( 1 ) ), check.turned().keySet() );
+		assertEquals( 2, check.notes( name ).size() );
+		assertTrue( check.notes( name ).get( 1 ).contains( "sampled along the image axes while 2 follow the registration" ), check.notes( name ).get( 1 ) );
+
+		// embedded again in the registered frame, both are up to date
+		InterestPointEmbedding.write( baseDir, name, InterestPointEmbedding.embedView( data, views.get( 1 ), LABEL, model, true, 7, null ) );
+		InterestPointEmbedding.write( baseDir, name, InterestPointEmbedding.embedView( data, third, LABEL, model, true, 7, null ) );
+		assertTrue( InterestPointEmbedding.checkFrame( data, labelMap, name ).upToDate() );
+		assertEquals( 3, InterestPointEmbedding.checkFrame( data, labelMap, name ).registered() );
+	}
+
+	/** the plugin's option: the rotations are kept in memory with the rows until the save, the action records the frame and BigStitcher-Spark gets its flag; a rotation-invariant model is told apart */
+	@Test
+	public void registeredFrameThroughThePlugin() throws Exception
+	{
+		final File xml = tempDir.resolve( "dataset.xml" ).toFile();
+		final SpimData2 data = unsavedBeads( xml );
+		final List< ViewId > views = viewsWith( data, LABEL );
+		final URI baseDir = data.getBasePathURI();
+		final Path onnx = tempDir.resolve( "tiny.onnx" );
+		TestOnnxModels.write( onnx, new double[] { 3, 6 }, 4, 3, 5, 21 );
+
+		final Embed_Interest_Points.Parameters p = new Embed_Interest_Points.Parameters();
+		p.label = LABEL;
+		p.model = onnx.toString();
+		p.arrayName = "embedding";
+		p.registeredFrame = true;
+		p.blockSize = 50;
+		p.viewsInFlight = 2;
+
+		// in memory until the save, as the rows
+		assertTrue( Embed_Interest_Points.embed( data, views, p ) );
+		assertFalse( InterestPointsZarrStore.get( baseDir ).exists() );
+		final Attributes array = InterestPointArrays.attributes( baseDir, LABEL, views.get( 0 ).getTimePointId(), "embedding" );
+		SortedMap< Integer, double[] > rotations = InterestPointArrays.rotations( baseDir, array );
+		assertEquals( views.size(), rotations.size() );
+		for ( final ViewId v : views )
+			assertArrayEquals( InterestPointEmbedding.rotationPart( data, v ), rotations.get( v.getViewSetupId() ) );
+		assertTrue( InterestPointTableModel.computeAttributes( data.getViewInterestPoints(), views, LABEL ).text.endsWith( "+ embedding 5-D, registered frame" ) );
+
+		new XmlIoSpimData2().save( data, xml.toURI() );
+		assertFalse( InterestPointArrays.hasStaged( baseDir ) );
+		rotations = InterestPointArrays.rotations( baseDir, array );
+		assertEquals( views.size(), rotations.size() );
+		for ( final ViewId v : views )
+			assertArrayEquals( InterestPointEmbedding.rotationPart( data, v ), rotations.get( v.getViewSetupId() ) );
+
+		// recorded, and rendered for BigStitcher-Spark with its flag
+		final List< ActionRecord > records = data.getActionHistory().getRecords();
+		final ActionRecord last = records.get( records.size() - 1 );
+		assertEquals( "true", last.getParams().get( "registeredFrame" ) );
+		assertTrue( String.join( " ", ActionToSparkCli.render( last, "dataset.xml" ) ).contains( " --registeredFrame" ) );
+
+		// one view embedded again along the image axes: its rotation goes, the action says so and the command has no flag
+		p.registeredFrame = false;
+		assertTrue( Embed_Interest_Points.embed( data, views.subList( 0, 1 ), p ) );
+		assertEquals( views.size() - 1, InterestPointArrays.rotations( baseDir, array ).size() );
+		final ActionRecord plain = data.getActionHistory().getRecords().get( data.getActionHistory().getRecords().size() - 1 );
+		assertEquals( "false", plain.getParams().get( "registeredFrame" ) );
+		assertFalse( String.join( " ", ActionToSparkCli.render( plain, "dataset.xml" ) ).contains( "--registeredFrame" ) );
+
+		// a rotation-invariant model (the sidecar says so) is not meant for the registered frame, a translation-invariant one is
+		final Contract translation = contract( new double[] { 2, 4 }, 4, 3, "t", "detection" );
+		assertFalse( translation.rotationInvariant() );
+		assertNull( InterestPointEmbedding.registeredFrameNote( translation ) );
+		final com.google.gson.JsonObject sidecar = TestOnnxModels.sidecar( "rotinv.onnx", new double[] { 2, 4 }, 4, 3, "r", "detection" );
+		sidecar.getAsJsonObject( "config" ).addProperty( "rotation_invariant", true );
+		final Contract rotinv = EmbeddingModel.contractOf( sidecar, "rotinv.onnx", "test" );
+		assertTrue( rotinv.rotationInvariant() );
+		assertTrue( InterestPointEmbedding.registeredFrameNote( rotinv ).contains( "rotation invariant" ) );
 	}
 
 	/** A model for the tests: the vector of a point is (mean of the finite samples per channel, 1) normalised, so it depends on the cubes and is a unit vector. */
@@ -675,7 +1003,7 @@ public class TestInterestPointEmbedding
 			final int points = lists.getInterestPointList( LABEL ).getInterestPointsCopy().size();
 			assertTrue( points > 10 );
 
-			final Result result = InterestPointEmbedding.embedView( data, v, LABEL, model, 7, null );
+			final Result result = InterestPointEmbedding.embedView( data, v, LABEL, model, false, 7, null );
 			assertEquals( LABEL, result.baseLabel() );
 			assertEquals( points, result.size() );
 			assertEquals( 3, result.columns() );
@@ -723,7 +1051,7 @@ public class TestInterestPointEmbedding
 		assertEquals( "model-b", replaced.fingerprint() );
 		assertTrue( InterestPointArrays.rows( baseDir, replaced ).isEmpty() );
 		final ViewId first = views.get( 0 );
-		InterestPointEmbedding.write( baseDir, name, InterestPointEmbedding.embedView( data, first, LABEL, new MeanModel( other ), 5, null ) );
+		InterestPointEmbedding.write( baseDir, name, InterestPointEmbedding.embedView( data, first, LABEL, new MeanModel( other ), false, 5, null ) );
 		assertEquals( 1, InterestPointArrays.rows( baseDir, replaced ).size() );
 		assertNotNull( InterestPointArrays.read( baseDir, LABEL, 0, first.getViewSetupId(), name ) );
 		// the other views have no rows now: the matcher refuses them
@@ -755,7 +1083,7 @@ public class TestInterestPointEmbedding
 		long points = 0;
 		for ( final ViewId v : views )
 		{
-			reference.put( v, InterestPointEmbedding.embedView( data, v, LABEL, model, 7, null ) );
+			reference.put( v, InterestPointEmbedding.embedView( data, v, LABEL, model, false, 7, null ) );
 			points += reference.get( v ).size();
 		}
 
@@ -766,7 +1094,7 @@ public class TestInterestPointEmbedding
 			for ( final int inFlight : new int[] { 1, 2, 5, 0 } )
 			{
 				final Map< ViewId, Result > results = new HashMap<>();
-				final long total = InterestPointEmbedding.embedViews( data, views, LABEL, model, 7, inFlight == 0 ? null : pool, Math.max( 1, inFlight ), r -> assertNull( results.put( r.view(), r ) ) );
+				final long total = InterestPointEmbedding.embedViews( data, views, LABEL, model, false, 7, inFlight == 0 ? null : pool, Math.max( 1, inFlight ), r -> assertNull( results.put( r.view(), r ) ) );
 				assertEquals( points, total, "views in flight: " + inFlight );
 				assertEquals( reference.keySet(), results.keySet() );
 				for ( final ViewId v : views )
@@ -777,16 +1105,16 @@ public class TestInterestPointEmbedding
 				}
 			}
 
-			assertThrows( IllegalArgumentException.class, () -> InterestPointEmbedding.embedViews( data, views, LABEL, model, 7, pool, 0, r -> {} ) );
+			assertThrows( IllegalArgumentException.class, () -> InterestPointEmbedding.embedViews( data, views, LABEL, model, false, 7, pool, 0, r -> {} ) );
 
 			// a view that cannot be embedded fails the call while the others' blocks are in the pool; the pool stays usable
 			final ViewInterestPointLists lists = data.getViewInterestPoints().getViewInterestPointLists( views.get( 1 ) );
 			final String parameters = lists.getInterestPointList( LABEL ).getParameters();
 			lists.getInterestPointList( LABEL ).setParameters( "manual" );
-			final IllegalArgumentException e = assertThrows( IllegalArgumentException.class, () -> InterestPointEmbedding.embedViews( data, views, LABEL, model, 7, pool, 5, r -> {} ) );
+			final IllegalArgumentException e = assertThrows( IllegalArgumentException.class, () -> InterestPointEmbedding.embedViews( data, views, LABEL, model, false, 7, pool, 5, r -> {} ) );
 			assertTrue( e.getMessage().contains( "no DoG detection parameters" ), e.getMessage() );
 			lists.getInterestPointList( LABEL ).setParameters( parameters );
-			assertEquals( points, InterestPointEmbedding.embedViews( data, views, LABEL, model, 7, pool, 5, r -> {} ) );
+			assertEquals( points, InterestPointEmbedding.embedViews( data, views, LABEL, model, false, 7, pool, 5, r -> {} ) );
 		}
 		finally
 		{
@@ -810,7 +1138,7 @@ public class TestInterestPointEmbedding
 		assertTrue( filteredPoints > 0 && filteredPoints < basePoints, filteredPoints + " of " + basePoints );
 
 		final Contract contract = contract( new double[] { 3 }, 4, 2, "model-f", "detection" );
-		final Result result = InterestPointEmbedding.embedView( data, view, filtered, new MeanModel( contract ), 16, null );
+		final Result result = InterestPointEmbedding.embedView( data, view, filtered, new MeanModel( contract ), false, 16, null );
 		assertEquals( LABEL, result.baseLabel() );
 		assertEquals( basePoints, result.size() );
 
@@ -825,7 +1153,7 @@ public class TestInterestPointEmbedding
 
 		// a label without a detection string cannot be embedded
 		lists.getInterestPointList( LABEL ).setParameters( "manually placed" );
-		final IllegalArgumentException e = assertThrows( IllegalArgumentException.class, () -> InterestPointEmbedding.embedView( data, view, filtered, new MeanModel( contract ), 16, null ) );
+		final IllegalArgumentException e = assertThrows( IllegalArgumentException.class, () -> InterestPointEmbedding.embedView( data, view, filtered, new MeanModel( contract ), false, 16, null ) );
 		assertTrue( e.getMessage().contains( "no DoG detection parameters" ), e.getMessage() );
 	}
 

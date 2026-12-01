@@ -26,7 +26,12 @@ import java.net.URI;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
@@ -36,14 +41,20 @@ import java.util.function.Consumer;
 
 import com.google.gson.JsonObject;
 
+import Jama.Matrix;
+import Jama.SingularValueDecomposition;
+import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import mpicbg.spim.data.sequence.VoxelDimensions;
+import net.imglib2.realtransform.AffineTransform3D;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointArrays;
+import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointArrays.Attributes;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoints;
+import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -59,6 +70,14 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * driver, {@link #write}) that the driver's save moves into the table. The GUI ("Compute Interest Point Embeddings") and BigStitcher-Spark ({@code embed-interestpoints}) share this code: the
  * GUI runs the blocks of several views on one pool ({@link #embedViews}), a Spark task embeds its one view ({@link #embedView}).
  *
+ * <b>The registered frame</b> (2026-11-16, pcmatch's {@code --frame global}): on request the cubes of a view follow the
+ * rotation part of its current registration ({@link #rotationPart}) instead of the image axes, so that the cubes of all
+ * views share one orientation and a translation-invariant model matches views rotated against each other by a known
+ * angle (the metadata rotation is accurate enough). Such rows sit on top of the registration: the rotation they followed
+ * is stored with them ({@link InterestPointArrays#rotations}), and {@link #checkFrame} tells which views were turned
+ * since. Nothing is refused or recomputed because of it, the user decides (Stephan, 2026-11-15); a translation leaves
+ * the rows as good as they were.
+ *
  * @author Stephan Preibisch
  */
 public class InterestPointEmbedding
@@ -67,10 +86,18 @@ public class InterestPointEmbedding
 	public static int defaultBlockSize = 128;
 
 	/**
-	 * The rows of one view: the ids of the embedded points (ascending) and their vectors, {@code columns} per point; {@code seconds}
-	 * from the start of the sampling (on a pool: from the view's admission) to its last block.
+	 * the angle (degrees) between the rotation a view's rows were sampled along and the rotation part of its registration
+	 * now above which {@link #checkFrame} reports the view; pcmatch measured 2 / 6 / 21 / 60 % fewer correspondences for a
+	 * frame that is 2 / 4 / 8 / 15 degrees off, at unchanged precision (2026-11-16)
 	 */
-	public record Result( ViewId view, String baseLabel, int[] ids, float[] values, int columns, double seconds )
+	public static double frameToleranceDegrees = 1.0;
+
+	/**
+	 * The rows of one view: the ids of the embedded points (ascending) and their vectors, {@code columns} per point; {@code seconds}
+	 * from the start of the sampling (on a pool: from the view's admission) to its last block; {@code rotation} = the rotation part
+	 * of the view's registration the cubes followed (3x3 row-major), null if they were sampled along the image axes.
+	 */
+	public record Result( ViewId view, String baseLabel, int[] ids, float[] values, int columns, double seconds, double[] rotation )
 	{
 		public int size() { return ids.length; }
 	}
@@ -94,14 +121,15 @@ public class InterestPointEmbedding
 	 * @param view the view
 	 * @param label the label (a filtered label is embedded through its base: all points of the base, under the base)
 	 * @param model the model
+	 * @param registeredFrame whether the cubes follow the rotation of the view's current registration instead of the image axes
 	 * @param blockSize points per inference call
 	 * @param service threads for the blocks, null = the calling thread
 	 * @return the rows, by id
 	 * @throws IllegalArgumentException if the label has no detection scale, the view no voxel size, or the view's images cannot be sampled
 	 */
-	public static Result embedView( final SpimData2 data, final ViewId view, final String label, final EmbeddingModel model, final int blockSize, final ExecutorService service )
+	public static Result embedView( final SpimData2 data, final ViewId view, final String label, final EmbeddingModel model, final boolean registeredFrame, final int blockSize, final ExecutorService service )
 	{
-		final Prepared prepared = prepare( data, view, label, model );
+		final Prepared prepared = prepare( data, view, label, model, registeredFrame );
 		final long t = System.currentTimeMillis();
 		final float[] values = embed( prepared.points(), prepared.extractor(), model, blockSize, service );
 		return result( prepared, values, model.contract().outputs(), t );
@@ -114,10 +142,12 @@ public class InterestPointEmbedding
 	 * @param view the view
 	 * @param label the label (a filtered label is embedded through its base: all points of the base, under the base)
 	 * @param model the model (its contract sets the extents and the patch)
+	 * @param registeredFrame whether the cubes follow the rotation of the view's current registration ({@link #rotationPart})
+	 *        instead of the image axes
 	 * @return the view, ready for {@link #embed}
 	 * @throws IllegalArgumentException if the label has no detection scale, the view no voxel size, or the view's images cannot be sampled
 	 */
-	public static Prepared prepare( final SpimData2 data, final ViewId view, final String label, final EmbeddingModel model )
+	public static Prepared prepare( final SpimData2 data, final ViewId view, final String label, final EmbeddingModel model, final boolean registeredFrame )
 	{
 		final ViewInterestPointLists lists = data.getViewInterestPoints().getViewInterestPointLists( view );
 		if ( lists == null || !lists.contains( label ) )
@@ -137,12 +167,15 @@ public class InterestPointEmbedding
 		final List< InterestPoint > points = new ArrayList<>( list.getInterestPointsCopy().values() );
 		points.sort( ( a, b ) -> Integer.compare( a.getId(), b.getId() ) );
 
+		final double[] rotation = registeredFrame ? rotationPart( data, view ) : null;
+
 		final PatchExtractor.Pyramid pyramid = PatchExtractor.Pyramid.of( data.getSequenceDescription().getImgLoader(), view );
-		final PatchExtractor extractor = new PatchExtractor( pyramid, voxelSize, detection, model.contract(), hasSigma( points ) );
+		final PatchExtractor extractor = new PatchExtractor( pyramid, voxelSize, detection, model.contract(), hasSigma( points ), rotation );
 
 		IOFunctions.println( "(" + new java.util.Date( System.currentTimeMillis() ) + "): Embedding " + points.size() + " points of " + Group.pvid( view ) + ", label '" + base + "'" + ( base.equals( label ) ? "" : " (base of '" + label + "')" )
 				+ ": " + detection + ", " + ( extractor.usesPointSigma() ? "per-point sigma" : "the label's sigma" ) + ", pyramid of " + pyramid.numLevels() + " level(s), read floor level " + extractor.getFloorLevel()
-				+ ", voxel size " + voxelSize[ 0 ] + " x " + voxelSize[ 1 ] + " x " + voxelSize[ 2 ] );
+				+ ", voxel size " + voxelSize[ 0 ] + " x " + voxelSize[ 1 ] + " x " + voxelSize[ 2 ]
+				+ ", cubes " + ( rotation == null ? "along the image axes" : "in the registered frame (the view is rotated by " + String.format( "%.1f", angle( rotation ) ) + " deg)" ) );
 
 		return new Prepared( new ViewId( view.getTimePointId(), view.getViewSetupId() ), base, points, extractor );
 	}
@@ -152,7 +185,222 @@ public class InterestPointEmbedding
 	{
 		final double seconds = ( System.currentTimeMillis() - start ) / 1000.0;
 		IOFunctions.println( "(" + new java.util.Date( System.currentTimeMillis() ) + "): " + Group.pvid( prepared.view() ) + ": " + prepared.points().size() + " points -> " + columns + "-D in " + String.format( "%.1f", seconds ) + " s" );
-		return new Result( prepared.view(), prepared.baseLabel(), prepared.ids(), values, columns, seconds );
+		return new Result( prepared.view(), prepared.baseLabel(), prepared.ids(), values, columns, seconds, prepared.extractor().getRotation() );
+	}
+
+	/**
+	 * The rotation of a registration: the orthogonal factor of the polar decomposition of the model's 3x3 part, by SVD
+	 * ({@code U V^T}). Exact for rotation x calibration (the diagonal voxel scaling drops out); the small shear of an
+	 * affine refinement moves it by well under a degree. A mirrored model gives the proper rotation of the un-mirrored
+	 * frame (the last column of {@code U} flips). Exactly pcmatch's {@code bigstitcher.rotation_part} (2026-11-16), so that
+	 * both sample the same cubes.
+	 *
+	 * @param model a view's model, local to global
+	 * @return the rotation, 3x3 row-major
+	 * @throws IllegalArgumentException if the 3x3 part has no rotation part (it is not finite; a singular one is no {@code AffineTransform3D})
+	 */
+	public static double[] rotationPart( final AffineTransform3D model )
+	{
+		final Matrix m = new Matrix( 3, 3 );
+		for ( int r = 0; r < 3; ++r )
+			for ( int c = 0; c < 3; ++c )
+				m.set( r, c, model.get( r, c ) );
+
+		final SingularValueDecomposition svd = m.svd();
+
+		if ( !( svd.getSingularValues()[ 2 ] > 0 ) )
+			throw new IllegalArgumentException( "The model " + model + " has no rotation part (singular or not finite)." );
+
+		final Matrix u = svd.getU(), vt = svd.getV().transpose();
+		Matrix rotation = u.times( vt );
+
+		if ( rotation.det() < 0 )
+		{
+			for ( int r = 0; r < 3; ++r )
+				u.set( r, 2, -u.get( r, 2 ) );
+			rotation = u.times( vt );
+		}
+
+		final double[] R = new double[ 9 ];
+		for ( int r = 0; r < 3; ++r )
+			for ( int c = 0; c < 3; ++c )
+				R[ 3 * r + c ] = rotation.get( r, c );
+
+		return R;
+	}
+
+	/** @return the {@link #rotationPart(AffineTransform3D)} of a view's current registration (all its transformations) */
+	public static double[] rotationPart( final SpimData2 data, final ViewId view )
+	{
+		final ViewRegistration registration = data.getViewRegistrations().getViewRegistration( view );
+		if ( registration == null )
+			throw new IllegalArgumentException( Group.pvid( view ) + " has no registration." );
+
+		registration.updateModel();
+
+		try
+		{
+			return rotationPart( registration.getModel() );
+		}
+		catch ( final IllegalArgumentException e )
+		{
+			throw new IllegalArgumentException( Group.pvid( view ) + ": " + e.getMessage(), e );
+		}
+	}
+
+	/** @return the angle of a rotation (3x3 row-major) in degrees, 0..180 */
+	public static double angle( final double[] rotation )
+	{
+		return Math.toDegrees( Math.acos( Math.max( -1, Math.min( 1, ( rotation[ 0 ] + rotation[ 4 ] + rotation[ 8 ] - 1 ) / 2 ) ) ) );
+	}
+
+	/** @return the angle in degrees (0..180) by which the rotation {@code b} is turned against {@code a}: the angle of {@code b a^T} */
+	public static double angle( final double[] a, final double[] b )
+	{
+		double trace = 0;
+		for ( int i = 0; i < 9; ++i )
+			trace += a[ i ] * b[ i ];
+
+		return Math.toDegrees( Math.acos( Math.max( -1, Math.min( 1, ( trace - 1 ) / 2 ) ) ) );
+	}
+
+	/**
+	 * @return what to tell the user before the cubes of a model are sampled in the registered frame, null = nothing: a
+	 *         rotation-invariant model is trained on cubes along the image axes and loses its correspondences under the
+	 *         resampling (pcmatch, ds2 nuclei, 2026-11-16: 76 true correspondences instead of 340)
+	 */
+	public static String registeredFrameNote( final EmbeddingModel.Contract contract )
+	{
+		return contract.rotationInvariant()
+				? "WARNING: the model '" + contract.file() + "' is rotation invariant (its sidecar says so): it expects cubes along the image axes, sampling them in the registered frame costs it most of its correspondences. The registered frame is for translation-invariant models."
+				: null;
+	}
+
+	/**
+	 * What the rotations stored with the rows of an array say about views, see {@link #checkFrame}.
+	 *
+	 * @param views the views with rows in the array
+	 * @param registered how many of them were sampled in the registered frame (their rows carry a rotation)
+	 * @param turned the views sampled in the registered frame whose registration was turned since by more than
+	 *        {@link #frameToleranceDegrees}, with the angle in degrees
+	 * @param imageAxes if some views were sampled in the registered frame: the others (sampled along the image axes) whose
+	 *        registration is rotated by more than the tolerance, with the angle; their cubes do not share the orientation of the rest
+	 */
+	public record FrameCheck( int views, int registered, SortedMap< ViewId, Double > turned, SortedMap< ViewId, Double > imageAxes )
+	{
+		/** @return whether the cubes of all views still share the orientation they were sampled for (always true if none was sampled in the registered frame) */
+		public boolean upToDate() { return turned.isEmpty() && imageAxes.isEmpty(); }
+
+		/** @return the lines to tell the user, empty if {@link #upToDate()}; the embeddings are used either way */
+		public List< String > notes( final String arrayName )
+		{
+			final ArrayList< String > notes = new ArrayList<>();
+
+			if ( !turned.isEmpty() )
+				notes.add( "WARNING: the embeddings '" + arrayName + "' of " + turned.size() + " of " + views + " view(s) were sampled in the registered frame, and these views were turned since by " + range( turned )
+						+ ". They are used as they are (pcmatch measured about 2 / 6 / 21 / 60 % fewer correspondences for 2 / 4 / 8 / 15 degrees, at unchanged precision); compute the embeddings again to follow the registration." );
+
+			if ( !imageAxes.isEmpty() )
+				notes.add( "WARNING: the embeddings '" + arrayName + "' of " + imageAxes.size() + " of " + views + " view(s) were sampled along the image axes while " + registered + " follow the registration; these views are rotated by " + range( imageAxes )
+						+ ". They are used as they are; compute their embeddings in the registered frame as well." );
+
+			return notes;
+		}
+
+		private static String range( final SortedMap< ViewId, Double > angles )
+		{
+			ViewId most = angles.firstKey();
+			double min = Double.POSITIVE_INFINITY;
+			for ( final Map.Entry< ViewId, Double > e : angles.entrySet() )
+			{
+				min = Math.min( min, e.getValue() );
+				if ( e.getValue() > angles.get( most ) )
+					most = e.getKey();
+			}
+
+			final String max = String.format( "%.1f", angles.get( most ) );
+			return ( angles.size() == 1 || String.format( "%.1f", min ).equals( max ) ? max : String.format( "%.1f", min ) + " to " + max ) + " degrees" + ( angles.size() == 1 ? " (" : " (most: " ) + Group.pvid( most ) + ")";
+		}
+	}
+
+	/**
+	 * Compares the rotations stored with the rows of an array ({@link InterestPointArrays#rotations}: the rows were
+	 * sampled in the registered frame) with the registrations the views have now. Rows sampled along the image axes do
+	 * not depend on the registration; they are only looked at when other views of the selection follow it. A translation
+	 * changes nothing. The GUI and BigStitcher-Spark print {@link FrameCheck#notes} before they match on the array.
+	 *
+	 * @param data the dataset (its registrations as they are now)
+	 * @param labelMap the views with the labels that are matched (a filtered label reads its base's array)
+	 * @param arrayName the array
+	 * @return what the stored rotations say about the views that have rows in the array
+	 */
+	public static FrameCheck checkFrame( final SpimData2 data, final Map< ViewId, ? extends Map< String, ? > > labelMap, final String arrayName )
+	{
+		final ViewInterestPoints vip = data.getViewInterestPoints();
+
+		// per (base path, base label, timepoint): the rows of the array and the rotations stored with them, by setup
+		final HashMap< String, SortedMap< Integer, Long > > rowsOf = new HashMap<>();
+		final HashMap< String, SortedMap< Integer, double[] > > rotationsOf = new HashMap<>();
+
+		// the views with rows, and the rotation of their rows (null = sampled along the image axes)
+		final ArrayList< ViewId > views = new ArrayList<>();
+		final ArrayList< double[] > stored = new ArrayList<>();
+		int registered = 0;
+
+		for ( final Map.Entry< ViewId, ? extends Map< String, ? > > e : labelMap.entrySet() )
+		{
+			final ViewId view = e.getKey();
+			final ViewInterestPointLists lists = vip.getViewInterestPointLists( view );
+
+			if ( lists == null || e.getValue() == null )
+				continue;
+
+			final HashSet< String > bases = new HashSet<>();
+
+			for ( final String label : e.getValue().keySet() )
+			{
+				if ( !lists.contains( label ) )
+					continue;
+
+				final String base = InterestPointArrays.baseLabel( lists, label );
+				if ( !bases.add( base ) )
+					continue;
+
+				final URI baseDir = lists.getInterestPointList( base ).getBasePath();
+				final int timepoint = view.getTimePointId();
+				final String group = baseDir + "|" + base + "|" + timepoint;
+
+				if ( !rowsOf.containsKey( group ) )
+				{
+					final Attributes array = InterestPointArrays.attributes( baseDir, base, timepoint, arrayName );
+					rowsOf.put( group, array == null ? new TreeMap<>() : InterestPointArrays.rows( baseDir, array ) );
+					rotationsOf.put( group, array == null ? new TreeMap<>() : InterestPointArrays.rotations( baseDir, array ) );
+				}
+
+				if ( !rowsOf.get( group ).containsKey( view.getViewSetupId() ) )
+					continue; // no rows: nothing was sampled for this view
+
+				final double[] rotation = rotationsOf.get( group ).get( view.getViewSetupId() );
+				views.add( new ViewId( view.getTimePointId(), view.getViewSetupId() ) );
+				stored.add( rotation );
+				if ( rotation != null )
+					++registered;
+			}
+		}
+
+		final TreeMap< ViewId, Double > turned = new TreeMap<>(), imageAxes = new TreeMap<>();
+
+		if ( registered > 0 )
+			for ( int i = 0; i < views.size(); ++i )
+			{
+				final double[] now = rotationPart( data, views.get( i ) ), then = stored.get( i );
+				final double angle = then == null ? angle( now ) : angle( then, now );
+
+				if ( angle > frameToleranceDegrees )
+					( then == null ? imageAxes : turned ).merge( views.get( i ), angle, Math::max );
+			}
+
+		return new FrameCheck( views.size(), registered, turned, imageAxes );
 	}
 
 	/** @return whether every point carries a positive, finite sigma (then the extents are per point, as pcmatch's {@code has("sigma")}) */
@@ -258,13 +506,14 @@ public class InterestPointEmbedding
 	 * @param views the views, each with the label
 	 * @param label the label (a filtered label is embedded through its base)
 	 * @param model the model
+	 * @param registeredFrame whether the cubes follow the rotation of each view's current registration instead of the image axes
 	 * @param blockSize points per inference call
 	 * @param service the pool; null = one view after the other on the calling thread
 	 * @param viewsInFlight how many views have blocks in the pool at a time (at least 1)
 	 * @param consumer receives the rows of every view, on the calling thread, in the order the views finish
 	 * @return the number of points embedded
 	 */
-	public static long embedViews( final SpimData2 data, final List< ? extends ViewId > views, final String label, final EmbeddingModel model, final int blockSize, final ExecutorService service, final int viewsInFlight, final Consumer< Result > consumer )
+	public static long embedViews( final SpimData2 data, final List< ? extends ViewId > views, final String label, final EmbeddingModel model, final boolean registeredFrame, final int blockSize, final ExecutorService service, final int viewsInFlight, final Consumer< Result > consumer )
 	{
 		if ( viewsInFlight < 1 )
 			throw new IllegalArgumentException( "at least one view in flight, got " + viewsInFlight );
@@ -275,7 +524,7 @@ public class InterestPointEmbedding
 		{
 			for ( final ViewId view : views )
 			{
-				final Result result = embedView( data, view, label, model, blockSize, null );
+				final Result result = embedView( data, view, label, model, registeredFrame, blockSize, null );
 				consumer.accept( result );
 				total += result.size();
 			}
@@ -293,7 +542,7 @@ public class InterestPointEmbedding
 				while ( inFlight.size() >= viewsInFlight )
 					total += finishOne( completion, inFlight, consumer );
 
-				final Prepared prepared = prepare( data, view, label, model );
+				final Prepared prepared = prepare( data, view, label, model, registeredFrame );
 				final InFlight f = new InFlight( prepared, new float[ prepared.points().size() * outputs ], outputs );
 				for ( final Callable< Void > block : blocks( prepared.points(), prepared.extractor(), model, blockSize, f.values ) )
 					f.futures.add( completion.submit( () -> { block.call(); return f; } ) );
@@ -430,7 +679,7 @@ public class InterestPointEmbedding
 	 */
 	public static void write( final URI baseDir, final String name, final Result result )
 	{
-		InterestPointArrays.writeSetup( baseDir, result.baseLabel(), result.view().getTimePointId(), name, result.view().getViewSetupId(), result.ids(), result.values(), result.columns() );
+		InterestPointArrays.writeSetup( baseDir, result.baseLabel(), result.view().getTimePointId(), name, result.view().getViewSetupId(), result.ids(), result.values(), result.columns(), result.rotation() );
 	}
 
 	/**
@@ -464,6 +713,6 @@ public class InterestPointEmbedding
 	 */
 	public static void stage( final URI baseDir, final String name, final Result result )
 	{
-		InterestPointArrays.stageSetup( baseDir, result.baseLabel(), result.view().getTimePointId(), name, result.view().getViewSetupId(), result.ids(), result.values(), result.columns() );
+		InterestPointArrays.stageSetup( baseDir, result.baseLabel(), result.view().getTimePointId(), name, result.view().getViewSetupId(), result.ids(), result.values(), result.columns(), result.rotation() );
 	}
 }

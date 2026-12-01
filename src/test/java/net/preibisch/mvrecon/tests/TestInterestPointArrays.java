@@ -565,6 +565,80 @@ public class TestInterestPointArrays
 	}
 
 	/**
+	 * Rows sampled in the registered frame carry the rotation they followed, and it goes where they go: the staging file,
+	 * the holder in memory, the table {@code rotations} of the generation (only there if a setup has one), the next
+	 * generation for kept rows; rows written again without one, or dropped with their points, lose it.
+	 */
+	@Test
+	public void rotationsGoWithTheRows()
+	{
+		final URI baseURI = store();
+		final File array = arrayDirectory( baseURI, NAME );
+		final double[] quarter = { 0, -1, 0, 1, 0, 0, 0, 0, 1 }, identity = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+
+		InterestPointArrays.createArray( baseURI, LABEL, 0, NAME, COLUMNS, meta( FINGERPRINT ) );
+		final Attributes attributes = InterestPointArrays.attributes( baseURI, LABEL, 0, NAME );
+
+		// rows along the image axes: no rotation anywhere, and the generation is stored as it always was
+		InterestPointArrays.writeSetup( baseURI, LABEL, 0, NAME, 0, idsOf( 5 ), rowsOf( 0, 5, 0 ), COLUMNS );
+		InterestPointArrays.writeSetup( baseURI, LABEL, 0, NAME, 1, idsOf( 7 ), rowsOf( 1, 7, 0 ), COLUMNS );
+		assertTrue( InterestPointArrays.rotations( baseURI, attributes ).isEmpty() );
+		commit( InterestPointsZarrStore.get( baseURI ) );
+		assertTrue( InterestPointArrays.rotations( baseURI, attributes ).isEmpty() );
+		assertFalse( new File( new File( array, generations( array ).get( 0 ) ), "rotations" ).exists() );
+		assertTrue( new File( new File( array, generations( array ).get( 0 ) ), "entries" ).exists() );
+
+		// a rotation is 3x3
+		assertThrows( IllegalArgumentException.class, () -> InterestPointArrays.writeSetup( baseURI, LABEL, 0, NAME, 1, idsOf( 7 ), rowsOf( 1, 7, 1 ), COLUMNS, new double[ 4 ] ) );
+		assertThrows( IllegalArgumentException.class, () -> InterestPointArrays.stageSetup( baseURI, LABEL, 0, NAME, 1, idsOf( 7 ), rowsOf( 1, 7, 1 ), COLUMNS, new double[ 4 ] ) );
+
+		// a view written again in the registered frame (a staging file) and one more in memory: their rotations are there at once
+		InterestPointArrays.writeSetup( baseURI, LABEL, 0, NAME, 1, idsOf( 7 ), rowsOf( 1, 7, 1 ), COLUMNS, quarter );
+		assertRotations( Map.of( 1, quarter ), InterestPointArrays.rotations( baseURI, attributes ) );
+		InterestPointArrays.stageSetup( baseURI, LABEL, 0, NAME, 2, idsOf( 3 ), rowsOf( 2, 3, 0 ), COLUMNS, identity );
+		assertRotations( Map.of( 1, quarter, 2, identity ), InterestPointArrays.rotations( baseURI, attributes ) );
+
+		// the commit: one row per entry in the generation's table, NaN for the view along the image axes
+		commit( InterestPointsZarrStore.get( baseURI ) );
+		assertEquals( 1, generations( array ).size() );
+		try ( final N5Reader zarr = URITools.instantiateN5Reader( StorageFormat.ZARR, container( baseURI ).toURI() ) )
+		{
+			final String rotations = InterestPointsZarrStore.Group.encodeLabel( LABEL ) + "/tp0/" + InterestPointArrays.ARRAYS + "/" + NAME + "/" + generations( array ).get( 0 ) + "/rotations";
+			assertArrayEquals( new long[] { 9, 3 }, zarr.getDatasetAttributes( rotations ).getDimensions() );
+		}
+		assertRotations( Map.of( 1, quarter, 2, identity ), InterestPointArrays.rotations( baseURI, attributes ) );
+		assertArrayEquals( rowsOf( 1, 7, 1 ), InterestPointArrays.read( baseURI, LABEL, 0, 1, NAME ).values() );
+		assertArrayEquals( rowsOf( 2, 3, 0 ), InterestPointArrays.read( baseURI, LABEL, 0, 2, NAME ).values() );
+
+		// kept rows keep theirs in the next generation
+		InterestPointArrays.stageSetup( baseURI, LABEL, 0, NAME, 0, idsOf( 6 ), rowsOf( 0, 6, 1 ), COLUMNS );
+		commit( InterestPointsZarrStore.get( baseURI ) );
+		assertRotations( Map.of( 1, quarter, 2, identity ), InterestPointArrays.rotations( baseURI, attributes ) );
+
+		// rows written again along the image axes have none: in memory at once, in the table with the commit
+		InterestPointArrays.stageSetup( baseURI, LABEL, 0, NAME, 1, idsOf( 7 ), rowsOf( 1, 7, 2 ), COLUMNS );
+		assertRotations( Map.of( 2, identity ), InterestPointArrays.rotations( baseURI, attributes ) );
+		commit( InterestPointsZarrStore.get( baseURI ) );
+		assertRotations( Map.of( 2, identity ), InterestPointArrays.rotations( baseURI, attributes ) );
+
+		// the points of a view replaced: its rows go, and their rotation with them; without any, there is no table again
+		InterestPointArrays.stageRemoveRows( baseURI, LABEL, 0, List.of( 2 ) );
+		assertTrue( InterestPointArrays.rotations( baseURI, attributes ).isEmpty() );
+		commit( InterestPointsZarrStore.get( baseURI ) );
+		assertTrue( InterestPointArrays.rotations( baseURI, attributes ).isEmpty() );
+		assertEquals( 1, generations( array ).size() );
+		assertFalse( new File( new File( array, generations( array ).get( 0 ) ), "rotations" ).exists() );
+		assertEquals( Map.of( 0, 6L, 1, 7L ), InterestPointArrays.rowsInStore( baseURI, LABEL, 0, NAME ) );
+	}
+
+	static void assertRotations( final Map< Integer, double[] > expected, final Map< Integer, double[] > actual )
+	{
+		assertEquals( expected.keySet(), actual.keySet() );
+		for ( final Map.Entry< Integer, double[] > e : expected.entrySet() )
+			assertArrayEquals( e.getValue(), actual.get( e.getKey() ), "setup " + e.getKey() );
+	}
+
+	/**
 	 * Tables per setup (pcmatch's layout, and this class's until 2026-11-14) are a setup's rows where they exist; a save
 	 * leaves them where they are, and they go when the setup's rows are written anew.
 	 */

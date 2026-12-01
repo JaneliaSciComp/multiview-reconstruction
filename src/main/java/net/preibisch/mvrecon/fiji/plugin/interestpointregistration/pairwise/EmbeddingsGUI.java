@@ -46,6 +46,8 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointArrays;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointArrays.Attributes;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
+import net.preibisch.mvrecon.process.interestpointembedding.InterestPointEmbedding;
+import net.preibisch.mvrecon.process.interestpointembedding.InterestPointEmbedding.FrameCheck;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.MatcherPairwise;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.GroupedInterestPoint;
@@ -72,6 +74,16 @@ public class EmbeddingsGUI extends PairwiseGUI
 
 	/** the stored embeddings (per-point arrays) the selected labels have, found by {@link #prepareQuery}; the dialog offers them as a choice */
 	protected String[] arrayNames = null;
+
+	/**
+	 * per offered array, what the rotations stored with its rows say about the selected views ({@link InterestPointEmbedding#checkFrame}):
+	 * embeddings sampled in the registered frame sit on top of the registration, the dialog names them and the log says which
+	 * views were turned since; they are matched either way
+	 */
+	protected Map< String, FrameCheck > frameChecks = new TreeMap<>();
+
+	/** @return per array the dialog offers, what the rotations stored with its rows say about the selected views (set by {@link #prepareQuery}) */
+	public Map< String, FrameCheck > frameChecks() { return frameChecks; }
 
 	final SpimData2 spimData;
 
@@ -187,6 +199,17 @@ public class EmbeddingsGUI extends PairwiseGUI
 			IOFunctions.println( "Run 'Compute interest point embeddings (ONNX)' on the selected views first (it embeds all points of the label), or deselect the views without embeddings." );
 			return false;
 		}
+
+		// the arrays whose cubes follow the registration, and whether the views still have the orientation they were sampled for
+		final HashMap< ViewId, HashMap< String, Double > > selected = new HashMap<>();
+		for ( final ViewId viewId : viewIds )
+			if ( labelMap.get( viewId ) != null )
+				selected.put( viewId, labelMap.get( viewId ) );
+
+		frameChecks = new TreeMap<>();
+		for ( final String name : arrayNames )
+			frameChecks.put( name, InterestPointEmbedding.checkFrame( data, selected, name ) );
+
 		return true;
 	}
 
@@ -206,6 +229,18 @@ public class EmbeddingsGUI extends PairwiseGUI
 			gd.addMessage( "The selected label(s) have no stored embeddings in interestpoints.zarr: run 'pcmatch embed' first (OK will not proceed).", GUIHelper.smallStatusFont );
 		else
 			gd.addChoice( "Embeddings", arrayNames, Arrays.asList( arrayNames ).contains( EmbeddingsParameters.defaultArrayName ) ? EmbeddingsParameters.defaultArrayName : arrayNames[ 0 ] );
+
+		// embeddings on top of the registration: which ones, and whether the views were turned since (a message, the choice's text stays what a macro records)
+		final StringBuilder frames = new StringBuilder();
+		for ( final Map.Entry< String, FrameCheck > e : frameChecks.entrySet() )
+			if ( e.getValue().registered() > 0 )
+			{
+				final int off = e.getValue().turned().size() + e.getValue().imageAxes().size();
+				frames.append( frames.length() == 0 ? "" : "\n" ).append( "'" ).append( e.getKey() ).append( "' was sampled in the registered frame (it follows the rotation the views had then)" )
+						.append( off == 0 ? "." : ": " + off + " of " + e.getValue().views() + " view(s) do not have that orientation any more, the log says which when the dialog closes." );
+			}
+		if ( frames.length() > 0 )
+			gd.addMessage( frames.toString(), GUIHelper.smallStatusFont );
 		gd.addMessage(
 				"Matches on the embeddings 'pcmatch embed' stored with the points (interestpoints.zarr, <label>/tp<T>/arrays/<name>):\n"
 				+ "for every point, the partner with the highest cosine similarity is a candidate if (1 - best) < ratio x (1 - second best),\n"
@@ -242,6 +277,11 @@ public class EmbeddingsGUI extends PairwiseGUI
 		}
 
 		final String arrayName = EmbeddingsParameters.defaultArrayName = arrayNames[ gd.getNextChoiceIndex() ];
+
+		// embeddings sampled in the registered frame whose views were turned since are matched as they are, the user decides
+		if ( frameChecks.containsKey( arrayName ) )
+			for ( final String note : frameChecks.get( arrayName ).notes( arrayName ) )
+				IOFunctions.println( note );
 
 		if ( limitSearchRadius && !( searchRadius > 0 ) )
 		{

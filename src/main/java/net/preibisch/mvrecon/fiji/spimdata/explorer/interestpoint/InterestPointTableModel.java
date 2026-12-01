@@ -569,6 +569,7 @@ public class InterestPointTableModel extends AbstractTableModel implements Inter
 	{
 		final Attributes array;
 		int matching = 0; // views with one row per point
+		int registered = 0; // views whose rows were sampled in the registered frame (they carry the rotation they followed)
 		final ArrayList< String > stale = new ArrayList<>(); // views with another number of rows than points, as text
 
 		ArrayState( final Attributes array ) { this.array = array; }
@@ -580,6 +581,8 @@ public class InterestPointTableModel extends AbstractTableModel implements Inter
 	 * point of the (base) label, " + embedding 64-D (1/4 views)" and a mark when views have no rows or another number of
 	 * rows than points (the label was detected again since the rows were written, or only some of its points were
 	 * embedded); an array not named {@link InterestPointArrays#EMBEDDING} shows its name ("embedding 'descriptor' 64-D");
+	 * ", registered frame" follows when rows were sampled along the registration instead of the image axes
+	 * ({@link InterestPointArrays#rotations}: they depend on the rotation the views had then);
 	 * nothing when the label has no arrays. An array without rows for any view (created, never written: an embedding that
 	 * failed) is no embedding and not shown, as the registration dialog does not count it ({@link InterestPointArrays#namesByLabel}).
 	 *
@@ -616,12 +619,16 @@ public class InterestPointTableModel extends AbstractTableModel implements Inter
 					continue;
 
 				final ArrayState state = arrays.computeIfAbsent( array.name(), n -> new ArrayState( array ) );
+				final SortedMap< Integer, double[] > rotations = InterestPointArrays.rotations( baseDir, array );
 
 				for ( final ViewId v : e.getValue() )
 				{
 					final Long r = rows.get( v.getViewSetupId() );
 					if ( r == null )
 						continue; // no rows for this view
+
+					if ( rotations.containsKey( v.getViewSetupId() ) )
+						++state.registered;
 
 					// the array has to describe the base label, so a filtered label compares the base's points
 					final int expected = base.equals( label ) ? pointsPerView.get( v ) : vip.getViewInterestPointLists( v ).getInterestPointList( base ).getInterestPointsCopy().size();
@@ -652,6 +659,9 @@ public class InterestPointTableModel extends AbstractTableModel implements Inter
 
 			text.append( i++ == 0 ? "" : ", " ).append( "embedding" ).append( array.name().equals( InterestPointArrays.EMBEDDING ) ? "" : " '" + array.name() + "'" ).append( ' ' ).append( array.columns() ).append( "-D" );
 
+			if ( state.registered > 0 )
+				text.append( ", registered frame" );
+
 			if ( state.matching == numViews )
 			{
 				tooltip.append( tooltip.length() == 0 ? "" : " " ).append( "The embeddings in the per-point array '" ).append( array.name() ).append( "' (" ).append( array.columns() ).append( " values per point" ).append( written )
@@ -672,6 +682,10 @@ public class InterestPointTableModel extends AbstractTableModel implements Inter
 							.append( String.join( "; ", state.stale.subList( 0, Math.min( 3, state.stale.size() ) ) ) ).append( "), the label was detected again since the rows were written or only some of its points were embedded" );
 				tooltip.append( "; run pcmatch embed again for label '" ).append( base ).append( "'." ).append( under );
 			}
+
+			if ( state.registered > 0 )
+				tooltip.append( " The cubes of " ).append( state.registered ).append( state.registered == 1 ? " view were" : " views were" )
+						.append( " sampled in the registered frame: these vectors follow the rotation the views had when they were computed, 'Register using Interest Points' says if a view was turned since." );
 		}
 
 		return new LabelAttributes( text.toString(), tooltip.toString(), complete );

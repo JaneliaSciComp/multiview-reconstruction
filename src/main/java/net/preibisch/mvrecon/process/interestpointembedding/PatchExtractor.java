@@ -50,7 +50,13 @@ import net.preibisch.mvrecon.process.interestpointembedding.EmbeddingModel.Contr
  * finer than the DoG saw; the coarsest level if none is that coarse);</li>
  * <li>the grid: the point in level voxels {@code (x/fx, y/fy, z/fz)} (the levels' half-voxel offsets are ignored, as pcmatch
  * does); sample {@code (iz, iy, ix)} at {@code + ((ix - r) d/fx, (iy - r) d (vx/vy)/fy, (iz - r) d (vx/vz)/fz)}, {@code r = (patch - 1)/2}:
- * isotropic in physical units (step {@code d vx} along every axis), centred on the point;</li>
+ * isotropic in physical units (step {@code d vx} along every axis), centred on the point. With a rotation {@code R} (the
+ * rotation part of the view's registration, local to global: the cubes follow the registered frame, pcmatch's
+ * {@code --frame global}, 2026-11-16) the grid index is a GLOBAL offset {@code g = ((ix - r) d, (iy - r) d, (iz - r) d)}, the
+ * local offset is {@code o = R^T g} and the sample sits at {@code + (o.x/fx, o.y (vx/vy)/fy, o.z (vx/vz)/fz)}: the voxel
+ * anisotropy applies after the rotation, in the physical frame. Every view's cubes then share one orientation, so a
+ * translation-invariant model matches views rotated against each other by a known angle; an identity {@code R} samples as
+ * without one (the same rows, bit by bit);</li>
  * <li>trilinear interpolation of the level's voxels; a sample is valid iff every coordinate is within {@code [0, size - 1]} of
  * the level, otherwise it is NaN (scipy's {@code mode="constant"}); intensities are the stored values as float, no scaling.</li>
  * </ol>
@@ -67,6 +73,9 @@ public class PatchExtractor
 
 	/** the tolerance of the level choice (pcmatch's {@code pick_levels}) */
 	static final double LEVEL_EPSILON = 1e-6;
+
+	/** a rotation whose entries are within this of the identity's counts as the identity (the rotation part of an unrotated registration, up to rounding): its cubes are sampled as along the image axes */
+	static final double IDENTITY_EPSILON = 1e-12;
 
 	/** The image pyramid of one view: the per-level downsampling factors (x, y, z) relative to level 0 and the level images, opened once on request. */
 	public static class Pyramid
@@ -141,23 +150,42 @@ public class PatchExtractor
 	final boolean pointSigma;
 	final int floorLevel;
 
+	/** the rotation the cubes follow (row-major, local to global), null = the image axes */
+	final double[] rotation;
+
+	/** {@link #rotation} if the cubes are turned by it, null if it is (or there is) none or the identity: then the grid is the plain one */
+	final double[] turned;
+
 	/**
 	 * @param pyramid the view's pyramid
 	 * @param voxelSize the voxel size of the view (x, y, z; only the ratios matter)
 	 * @param detection the scale of the label's detection
 	 * @param contract the model's contract (extents, patch, read floor, border)
 	 * @param pointSigma whether every point of the view carries its own sigma (then the extents are per point)
+	 * @param rotation the rotation part of the view's registration (3x3 row-major, local to global) if the cubes are sampled in
+	 *        the registered frame, null = along the image axes
 	 */
-	public PatchExtractor( final Pyramid pyramid, final double[] voxelSize, final DetectionScale detection, final Contract contract, final boolean pointSigma )
+	public PatchExtractor( final Pyramid pyramid, final double[] voxelSize, final DetectionScale detection, final Contract contract, final boolean pointSigma, final double[] rotation )
 	{
 		this.pyramid = pyramid;
 		this.voxelSize = voxelSize.clone();
 		this.detection = detection;
 		this.contract = contract;
 		this.pointSigma = pointSigma;
+		this.rotation = rotation == null ? null : rotation.clone();
 
 		if ( voxelSize.length != 3 || !( voxelSize[ 0 ] > 0 && voxelSize[ 1 ] > 0 && voxelSize[ 2 ] > 0 ) )
 			throw new IllegalArgumentException( "invalid voxel size " + Arrays.toString( voxelSize ) );
+
+		if ( rotation != null )
+		{
+			if ( rotation.length != 9 )
+				throw new IllegalArgumentException( "a rotation has 9 values (3x3, row-major), got " + rotation.length );
+			for ( final double v : rotation )
+				if ( !Double.isFinite( v ) )
+					throw new IllegalArgumentException( "invalid rotation " + Arrays.toString( rotation ) );
+		}
+		this.turned = rotation == null || isIdentity( rotation ) ? null : this.rotation;
 
 		// the read floor: the first level whose xy factor is >= the detection's downsampling, the coarsest if none is that coarse
 		int floor = 0;
@@ -179,6 +207,18 @@ public class PatchExtractor
 	public DetectionScale getDetection() { return detection; }
 
 	public boolean usesPointSigma() { return pointSigma; }
+
+	/** @return the rotation the cubes follow (3x3 row-major, local to global), null if they are sampled along the image axes */
+	public double[] getRotation() { return rotation == null ? null : rotation.clone(); }
+
+	/** @return whether a rotation (3x3 row-major) is the identity up to rounding ({@link #IDENTITY_EPSILON}) */
+	public static boolean isIdentity( final double[] rotation )
+	{
+		for ( int i = 0; i < 9; ++i )
+			if ( Math.abs( rotation[ i ] - ( i % 4 == 0 ? 1 : 0 ) ) > IDENTITY_EPSILON )
+				return false;
+		return true;
+	}
 
 	/** @return the finest level any cube is read from */
 	public int getFloorLevel() { return floorLevel; }
@@ -266,6 +306,38 @@ public class PatchExtractor
 
 				final double px = x / f[ 0 ], py = y / f[ 1 ], pz = z / f[ 2 ];
 				final double sx = d / f[ 0 ], sy = d * ratioY / f[ 1 ], sz = d * ratioZ / f[ 2 ];
+
+				if ( turned != null )
+				{
+					// the grid index is a global offset g, the local offset is R^T g: its x is the first column of R times g, ...
+					final double[] R = turned;
+
+					for ( int iz = 0; iz < p; ++iz )
+					{
+						final double gz = iz - r;
+						for ( int iy = 0; iy < p; ++iy )
+						{
+							final double gy = iy - r;
+							for ( int ix = 0; ix < p; ++ix )
+							{
+								final double gx = ix - r;
+								final double cx = px + ( R[ 0 ] * gx + R[ 3 ] * gy + R[ 6 ] * gz ) * sx;
+								final double cy = py + ( R[ 1 ] * gx + R[ 4 ] * gy + R[ 7 ] * gz ) * sy;
+								final double cz = pz + ( R[ 2 ] * gx + R[ 5 ] * gy + R[ 8 ] * gz ) * sz;
+
+								if ( !( cx >= 0 && cx <= maxX && cy >= 0 && cy <= maxY && cz >= 0 && cz <= maxZ ) )
+								{
+									patches[ i++ ] = outside;
+									continue;
+								}
+
+								patches[ i++ ] = (float) trilinear( ra, cx, cy, cz, size );
+							}
+						}
+					}
+
+					continue;
+				}
 
 				for ( int iz = 0; iz < p; ++iz )
 				{

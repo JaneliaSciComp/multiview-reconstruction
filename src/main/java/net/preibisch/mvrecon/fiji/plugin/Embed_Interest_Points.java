@@ -74,7 +74,10 @@ import net.preibisch.mvrecon.process.interestpointembedding.ModelHub.HubModel;
  * file (array {@code local-embedding} by default). Reachable from the ViewSetup Explorer ("Compute Interest Point Embeddings", below
  * "Detect Interest Points"; nothing is written until its "Save") and as plugins (which save the dataset when they are done);
  * BigStitcher-Spark's {@code embed-interestpoints} does the same per view on the cluster and writes each view's rows directly
- * ({@link InterestPointEmbedding}).
+ * ({@link InterestPointEmbedding}). "Sample in the registered frame" (2026-11-16, off by default, every entry has it): the
+ * cubes of a view follow the rotation of its current registration instead of the image axes, so that a translation-invariant
+ * model matches views rotated against each other; the vectors then sit on top of the registration, the rotation they followed
+ * is stored with them and "Register using Interest Points" says when a view was turned since ({@link InterestPointEmbedding#checkFrame}).
  *
  * @author Stephan Preibisch
  */
@@ -86,6 +89,8 @@ public class Embed_Interest_Points implements PlugIn
 	/** the local file chosen last ("Local model") */
 	public static String defaultModel = "";
 	public static int defaultBlockSize = InterestPointEmbedding.defaultBlockSize;
+	/** whether the cubes follow the rotation of each view's current registration instead of the image axes */
+	public static boolean defaultRegisteredFrame = false;
 	/** views whose blocks are in the pool at a time: as many as threads keeps them busy with single-block views; it bounds the memory (the points and opened images of that many views) */
 	public static int defaultViewsInFlight = Threads.numThreads();
 
@@ -130,6 +135,8 @@ public class Embed_Interest_Points implements PlugIn
 		public String label, arrayName;
 		/** a path, or a hub model {@code hf://<namespace>/<name>[@<revision>][/<file>]} */
 		public String model;
+		/** whether the cubes follow the rotation of each view's current registration instead of the image axes */
+		public boolean registeredFrame;
 		public int blockSize, viewsInFlight;
 	}
 
@@ -241,6 +248,7 @@ public class Embed_Interest_Points implements PlugIn
 			gd.addFileField( "Model (.onnx)", defaultModel, 60 );
 		}
 		gd.addStringField( "Array_name", source.defaultArrayName, 20 );
+		gd.addCheckbox( "Sample_in_the_registered_frame", defaultRegisteredFrame );
 		gd.addNumericField( "Points_per_block", defaultBlockSize, 0 );
 		gd.addNumericField( "Views_in_parallel", defaultViewsInFlight, 0 );
 		gd.addMessage(
@@ -253,6 +261,9 @@ public class Embed_Interest_Points implements PlugIn
 						: "They are stored in interestpoints.zarr (<label>/tp<T>/arrays/<array name>) when the dataset is saved, which happens when the embedding is done.\n" )
 				+ ( source.hint != null ? source.hint + "\n" : "" )
 				+ "A filtered label is embedded through its base label (all its points). An array of another model under the same name is replaced.\n"
+				+ "'Sample in the registered frame': the cubes follow the rotation of each view's current registration instead of the image axes, so that a\n"
+				+ "translation-invariant model matches views rotated against each other (not for rotation-invariant models). The vectors then depend on\n"
+				+ "the registration: a view that is rotated afterwards is reported when registering, a translation changes nothing.\n"
 				+ "The blocks of 'Views in parallel' views share the " + Threads.numThreads() + " threads; the points and the opened images of that many views are\n"
 				+ "in memory at once (lower it for image loaders that read whole stacks).",
 				GUIHelper.smallStatusFont );
@@ -281,6 +292,7 @@ public class Embed_Interest_Points implements PlugIn
 			p.model = model;
 		}
 		p.arrayName = source.defaultArrayName = gd.getNextString().trim();
+		p.registeredFrame = defaultRegisteredFrame = gd.getNextBoolean();
 		p.blockSize = defaultBlockSize = (int) Math.round( gd.getNextNumber() );
 		p.viewsInFlight = defaultViewsInFlight = (int) Math.round( gd.getNextNumber() );
 
@@ -352,22 +364,22 @@ public class Embed_Interest_Points implements PlugIn
 		return models;
 	}
 
-	/** {@link #embed(SpimData2, List, String, String, String, int, int)} with the parameters of the dialog ({@link #getParameters(SpimData2, List, Source, boolean)}) */
+	/** {@link #embed(SpimData2, List, String, String, String, boolean, int, int)} with the parameters of the dialog ({@link #getParameters(SpimData2, List, Source, boolean)}) */
 	public static boolean embed( final SpimData2 data, final List< ViewId > viewIds, final Parameters p )
 	{
-		return embed( data, viewIds, p.label, p.model, p.arrayName, p.blockSize, p.viewsInFlight );
+		return embed( data, viewIds, p.label, p.model, p.arrayName, p.registeredFrame, p.blockSize, p.viewsInFlight );
 	}
 
-	/** {@link #embed(SpimData2, List, String, String, String, int, int)} with {@code defaultViewsInFlight} views in the pool at a time */
+	/** {@link #embed(SpimData2, List, String, String, String, boolean, int, int)} with a local file, cubes along the image axes and {@code defaultViewsInFlight} views in the pool at a time */
 	public static boolean embed( final SpimData2 data, final List< ViewId > viewIds, final String label, final Path modelFile, final String arrayName, final int blockSize )
 	{
-		return embed( data, viewIds, label, modelFile.toString(), arrayName, blockSize, defaultViewsInFlight );
+		return embed( data, viewIds, label, modelFile.toString(), arrayName, false, blockSize, defaultViewsInFlight );
 	}
 
-	/** {@link #embed(SpimData2, List, String, String, String, int, int)} with a local file */
+	/** {@link #embed(SpimData2, List, String, String, String, boolean, int, int)} with a local file and cubes along the image axes */
 	public static boolean embed( final SpimData2 data, final List< ViewId > viewIds, final String label, final Path modelFile, final String arrayName, final int blockSize, final int viewsInFlight )
 	{
-		return embed( data, viewIds, label, modelFile.toString(), arrayName, blockSize, viewsInFlight );
+		return embed( data, viewIds, label, modelFile.toString(), arrayName, false, blockSize, viewsInFlight );
 	}
 
 	/**
@@ -381,13 +393,15 @@ public class Embed_Interest_Points implements PlugIn
 	 * @param modelSpec the ONNX file (with its sidecar next to it), or a hub model {@code hf://<namespace>/<name>[@<revision>][/<file>]}
 	 *        (downloaded into {@link ModelHub#defaultCacheDir()} unless cached, pinned to its commit)
 	 * @param arrayName the array the rows go to
+	 * @param registeredFrame whether the cubes follow the rotation of each view's current registration instead of the image axes
+	 *        (the rotation is stored with the view's rows)
 	 * @param blockSize points per inference call
 	 * @param viewsInFlight views whose blocks are in the pool at a time (their points and opened images are in memory at once)
 	 * @return whether rows were computed (they are in memory and written when the dataset is saved); false also if the dataset
 	 *         lists the label without data for a view ({@link MissingInterestPoints}), which the log reports
 	 * @throws RuntimeException if a view cannot be embedded (e.g. a label without detection parameters); an array that got no rows is not left behind
 	 */
-	public static boolean embed( final SpimData2 data, final List< ViewId > viewIds, final String label, final String modelSpec, final String arrayName, final int blockSize, final int viewsInFlight )
+	public static boolean embed( final SpimData2 data, final List< ViewId > viewIds, final String label, final String modelSpec, final String arrayName, final boolean registeredFrame, final int blockSize, final int viewsInFlight )
 	{
 		// interest points the dataset lists without data cannot be embedded (the explorer asks what to do about them before it gets here)
 		final SortedMap< String, List< ViewId > > missing =
@@ -415,6 +429,9 @@ public class Embed_Interest_Points implements PlugIn
 			return false;
 		}
 		IOFunctions.println( "Model: " + local.spec() + " = " + model );
+
+		if ( registeredFrame && InterestPointEmbedding.registeredFrameNote( model.contract() ) != null )
+			IOFunctions.println( InterestPointEmbedding.registeredFrameNote( model.contract() ) );
 
 		final List< ViewId > views = InterestPointTools.viewsWithLabel( data, label, viewIds );
 		if ( views.isEmpty() )
@@ -457,7 +474,7 @@ public class Embed_Interest_Points implements PlugIn
 		final long points;
 		try
 		{
-			points = InterestPointEmbedding.embedViews( data, views, label, model, blockSize, service, viewsInFlight, result ->
+			points = InterestPointEmbedding.embedViews( data, views, label, model, registeredFrame, blockSize, service, viewsInFlight, result ->
 					InterestPointEmbedding.stage( data.getViewInterestPoints().getViewInterestPointLists( result.view() ).getInterestPointList( result.baseLabel() ).getBasePath(), arrayName, result ) );
 		}
 		catch ( final RuntimeException e )
@@ -482,12 +499,13 @@ public class Embed_Interest_Points implements PlugIn
 			service.shutdown();
 		}
 
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Embedded " + points + " points of " + views.size() + " view(s), label '" + label + "', as array '" + arrayName + "' with " + Threads.numThreads() + " threads, " + viewsInFlight + " view(s) in parallel, in " + ( ( System.currentTimeMillis() - t ) / 1000 ) + " s. The vectors are in memory and are written when the dataset is saved." );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Embedded " + points + " points of " + views.size() + " view(s), label '" + label + "', as array '" + arrayName + "'" + ( registeredFrame ? " (cubes in the registered frame)" : "" ) + " with " + Threads.numThreads() + " threads, " + viewsInFlight + " view(s) in parallel, in " + ( ( System.currentTimeMillis() - t ) / 1000 ) + " s. The vectors are in memory and are written when the dataset is saved." );
 
 		final LinkedHashMap< String, String > params = ActionHistoryRecorder.params();
 		ActionHistoryRecorder.put( params, "label", label );
 		ActionHistoryRecorder.put( params, "model", local.spec() );
 		ActionHistoryRecorder.put( params, "arrayName", arrayName );
+		ActionHistoryRecorder.put( params, "registeredFrame", registeredFrame );
 		ActionHistoryRecorder.put( params, "blockSize", blockSize );
 		ActionHistoryRecorder.put( params, "fingerprint", model.contract().fingerprint() );
 		ActionHistoryRecorder.record( data, ACTION_ID, Embed_Interest_Points.class.getName(), params, new ArrayList<>( views ), "interestpoints:" + label );

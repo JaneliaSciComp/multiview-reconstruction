@@ -60,6 +60,7 @@ import com.google.gson.JsonParser;
 import org.janelia.saalfeldlab.n5.DataBlock;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.DatasetAttributes;
+import org.janelia.saalfeldlab.n5.DoubleArrayDataBlock;
 import org.janelia.saalfeldlab.n5.FloatArrayDataBlock;
 import org.janelia.saalfeldlab.n5.IntArrayDataBlock;
 import org.janelia.saalfeldlab.n5.KeyValueAccess;
@@ -1999,6 +2000,33 @@ public class InterestPointsZarrStore
 			throw new IllegalStateException( "the index table '" + dataset + "' is missing, stopping." );
 
 		final long[] values = new long[ (int) ( columns * rows ) ];
+		System.arraycopy( block.getData(), 0, values, 0, values.length );
+		return values;
+	}
+
+	/** Writes a small unsharded table [columns, rows] of doubles as one chunk (as {@link #writeLongs}). */
+	static void writeDoubles( final N5Writer zarr, final String dataset, final int columns, final double[] values )
+	{
+		final int rows = values.length / columns;
+		final DatasetAttributes attributes = rawChecksummed( columns, rows, DataType.FLOAT64, Math.max( 1, rows ) ).build();
+
+		zarr.createDataset( dataset, attributes );
+		if ( rows > 0 )
+			zarr.writeBlock( dataset, attributes, new DoubleArrayDataBlock( new int[] { columns, rows }, new long[] { 0, 0 }, values ) );
+	}
+
+	static double[] readDoubles( final N5Reader zarr, final String dataset, final int columns )
+	{
+		final DatasetAttributes attributes = zarr.getDatasetAttributes( dataset );
+		final long rows = attributes.getDimensions()[ 1 ];
+		if ( rows == 0 )
+			return new double[ 0 ];
+
+		final DataBlock< ? > block = zarr.readBlock( dataset, attributes, 0, 0 );
+		if ( block == null )
+			throw new IllegalStateException( "the table '" + dataset + "' is missing, stopping." );
+
+		final double[] values = new double[ (int) ( columns * rows ) ];
 		System.arraycopy( block.getData(), 0, values, 0, values.length );
 		return values;
 	}
