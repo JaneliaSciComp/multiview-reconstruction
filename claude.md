@@ -723,8 +723,9 @@ open points were settled, limits); the discussion record is `shearing-masks.md`.
 of this. Built in one overnight run on branch `shear-aniso_xy` (MVR and BigStitcher-Spark), validated on synthetic
 data and on the Shroff example (`ShroffShearExample`, design 16.4); nothing with a display was tried.
 
-**Sheared views in three sentences.** The raw stack stays as it is on disk. `ShearViewerImgLoader` (wraps a viewer +
-multi-resolution loader: N5, OME-Zarr, HDF5) serves the "canvas": plane z shifted by `n * z` whole pixels (n = the
+**Sheared views in three sentences.** The raw stack stays as it is on disk. `ShearViewerImgLoader` (wraps any image
+loader: N5, OME-Zarr and HDF5 with their levels, raw files such as TIFF as one level; loaders that size an image from
+the view setup ask `WrappedImgLoaders.rawSize`) serves the "canvas": plane z shifted by `n * z` whole pixels (n = the
 shear rounded half away from zero, per pyramid level its own), padded with zeros. The leftover `s - n` is part of the
 view's "calibration" transform, so everything downstream sees an ordinary view whose image has padding.
 
@@ -732,11 +733,20 @@ view's "calibration" transform, so everything downstream sees an ordinary view w
   setup attribute (`fiji.spimdata.shear.Shear`, XML `<shear>` + `<Attributes name="shear">`); all geometry is
   `ShearGeometry` (per level: integer shear, leftover, canvas size and offset, raw <-> canvas, level transform with its
   shear term, raw box, valid raw box, skew). `ViewCalibration` builds the calibration with the leftover.
-- **The way in is the resave** (`Resave_N5Api` with `ParametersResaveN5Api.shear / planeSpacing`, helpers
-  `fiji.plugin.resave.{ShearResave, ShearPyramid}`): z of the ordinary views is the stage step, the resave is told the
-  plane spacing; pyramids are xy-only until z may be halved ("late raw z join"), one schedule for all views; TIFF and
-  HDF5 resaves refuse sheared views. `ShearValidation` / plugin "Validate Shear" checks the leftover that the current
-  registration implies and re-rounds the integer shear.
+- **The way in is "Specify Shear"** (since 2026-11-19, design 16.11; before that the resave): the shear is a property
+  that is specified like the calibration. `Specify_Shear.specify( data, views, Specification )` (plugin, explorer
+  entry below "Specify Calibration ...", the `Dataset_shearing` choice of the dataset definition) makes views sheared
+  as the dataset is, no image is rewritten: `ShearResave.shearedDataset` + the `ShearViewerImgLoader` around the loader
+  the dataset has (any loader; levels that do not fit the shear are hidden and named by `Specify_Shear.hiddenLevels`).
+  It returns a new dataset; content of the unsheared images is only dropped when asked to; a view setup that is
+  sheared already is re-rounded to the new shear (`ShearValidation`); a shear cannot be removed. The resave
+  (`Resave_N5Api`, helpers `fiji.plugin.resave.{ShearResave, ShearPyramid}`) asks for no shear: it writes the raw
+  stacks of sheared views with levels that fit (xy-only until z may be halved, "late raw z join"); TIFF and HDF5
+  resaves refuse sheared views. z of an ordinary view is the stage step, the plane spacing becomes the z voxel size
+  when the shear is specified. "Specify Calibration" can rebuild the calibration transformations
+  (`Specify_Calibration.rebuildCalibrations`). `ShearValidation` / plugin "Validate Shear" checks the leftover that
+  the current registration implies and re-rounds the integer shear. Levels per view and "x and y separately" for the
+  pyramid were built and taken out again; they are next (design 16.11).
 - **Padding is not data.** `ViewExtent` (box + affine) is the extent of a view for planning; overlap tests are exact
   (`SimpleBoundingBoxOverlap` = bounding-box sweep, then `ParallelepipedOverlap`, padding 1.5 world px so that
   axis-aligned grids keep their pairs). `process.validregion.ValidRegion.of( view, opened[, masks] )` is where a view

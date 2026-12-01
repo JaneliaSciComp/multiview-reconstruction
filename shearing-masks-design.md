@@ -179,6 +179,9 @@ first version (it only works on split datasets). Both get a design of their own 
 
 ### 5.1 The resave takes the shear
 
+**Superseded on 2026-11-19 (section 16.11): the shear is specified by "Specify Shear", as the calibration is, and no
+longer by the resave. What follows is the design as it was built first.**
+
 The resave is the only way to make a dataset sheared. There is no separate "define shear" action, and BigStitcher's
 "(De-)Skew Images" action is removed (`SkewImages`, `SkewImagesCommand`, `SkewImagesPopup` and its menu entry).
 Datasets made with the old skew action still open, since their shear is an ordinary transform; no migration is
@@ -1040,3 +1043,87 @@ commands and will conflict with this work.
    nominal values are 13.52 / 6.23 (16.4). The old registration shows no matching shear, so this was not followed up.
 8. **BigStitcher-Spark:** `origin/zarrv3-intensity-updates` changes the intensity commands that 16.9 rebuilt.
 
+### 16.11 The shear is specified like the calibration, not by the resave (2026-11-19)
+
+Stephan resaved the Shroff views in the GUI (from raw TIFFs: define, fix the voxel sizes, resave with the shear in
+the resave dialog). Two things came out of it.
+
+**The pyramid.** The second level was (2,2,1), not (2,1,1) for View_A / View_B and (1,2,1) for View_C, whose pixels
+are 2 times longer in y, respectively in x: BigDataViewer's rule (6.1). Levels per view and "x and y downsampled
+separately" were built as two questions before the resave dialog and then taken out again (Stephan: "we need a new
+approach"), because every level that the resave dialog suggests before it knows the shear is wrong for a sheared
+volume ("we likely cannot downsample z as early as we may want"). They are "the next thing to address", once the shear
+is known before the resave opens. What was built is kept as patches in `.claude/resave-pyramid-undone` of the
+checkout (ignored by git; the rule: of two lateral
+axes that are due, only the finer one while the pixels are more than sqrt(2) times longer in the other axis; levels
+per kind of view = voxel size + shear; the writer with levels per view setup; `<view setups>=<levels>|...` for the
+history and BigStitcher-Spark). Stephan's decisions for it, to be kept: two separate dialogs, since both cases occur
+on their own, (1) views that call for different levels, asked first, (2) x/y, not asked if (1) is declined and no
+single schedule fits all views; a dialog lists one line per distinct schedule, never per view, and names a voxel size
+only if all views of the line have it.
+
+**The decoupling.** Stephan: "I think we should decouple shear definition from re-saving (same as we decouple
+calibration). ... a new right click entry below Specify Calibration called Specify Shear (and stand-alone plugin, and
+BSS command Definedataset support). It specifies the shear for all selected views. The same dialog should be available
+when defining a new dataset ... we add a dropdown "Dataset_shearing" with the options Not sheared (default), same
+shear for all views, define shear per view. Calibration changes to get the same type of choices instead of just a
+checkbox. Print a warning if different calibrations were read per file below the three voxelsize entries." Agreed in
+the discussion: the wrapping loader accepts any loader as a single level (raw TIFFs); levels that do not fit a shear
+are hidden with a warning, not a reason to stop; "Specify Calibration" can rebuild the calibration transformation;
+per-view values are entered per group of views, never per view; the pyramid questions stay out for now. This
+reverses 5.1 ("there is no separate define shear action") and builds 5.3 ("wrapping in place").
+
+What is built:
+
+- **`Specify_Shear`** (plugin "Specify Shear (stage-scanned views)", explorer entry "Specify Shear ..." below "Specify
+  Calibration ..."): `specify( data, views, Specification )` makes the view setups of the views sheared as the dataset
+  is. No image is rewritten: `ShearResave.shearedDataset` (new view setups with shear, raw size, canvas size and plane
+  spacing; calibration with the leftover) around the loader the dataset has, wrapped by the `ShearViewerImgLoader`. The
+  dataset that is given is not changed; the explorer takes the new one and Save keeps it.
+  - Content of the unsheared images (interest points, PSFs, bounding boxes, stitching results of those views) is only
+    left behind with `dropExistingContent`; the dialog lists it and asks, a macro needs `drop_existing_content`.
+  - A view setup that is sheared already gets another shear by a re-round (`ShearValidation.reRound`, what "Validate
+    Shear > Set a new shear" did; that action is gone from the validation dialog). A shear cannot be removed.
+  - Datasets of split views or with a flat-field correction are refused (the shear comes first).
+  - Dialogs: how the shear is entered (pixels per plane with an optional plane spacing; or stage step and angle, which
+    also gives the plane spacing = the z voxel size), per angle if several angles are selected; the values; a
+    confirmation with what it means. The selection is the "per view": other views, other values, another call.
+  - Levels of the stored images that do not fit (`ShearGeometry.acceptsLevel`) are hidden by the loader;
+    `Specify_Shear.hiddenLevels` names them in the log ("2 of 4 resolution levels ({2,2,2}, {4,4,4}) of view setups 0-1
+    cannot be used ... Resave the dataset to rebuild them").
+  - The action history records `specify-shear` with the shear per view setup.
+- **The resave** no longer asks for a shear: its dialog proposes the levels for the views as they are (sheared ones
+  with their late z join, `ShearPyramid.proposeMipmaps`), says how many views are sheared, and checks levels that are
+  entered. `ParametersResaveN5Api.shear` still exists for callers without a dialog (BigStitcher-Spark's
+  `resave --shearX`, tests); it is the same `shearedDataset`.
+- **"Specify Calibration"** has the checkbox `Rebuild_the_calibration_transformations` (on by default; a macro that
+  does not name it changes no transformation, as before): `Specify_Calibration.rebuildCalibrations` replaces the
+  calibration (the oldest transformation) of every view of the dataset by voxel size / smallest voxel size of the
+  dataset, for a sheared view with its leftover; all other transformations are kept as they are. All views, because a
+  new smallest voxel size changes the calibration of all.
+- **Define dataset (automatic loader)**: `Dataset_calibration` = "Use the calibration of the files" / "Same calibration
+  for all views" (the three voxel size fields) / "Define calibration per view" (a second dialog with one row per
+  distinct calibration the files have, in the order of the files, prefilled; not one row per view). The warning about
+  different calibrations is below the voxel size fields. A macro with the old key `modify_voxel_size?` gets "same for
+  all", as before. `Dataset_shearing` = "Not sheared" / "Same shear for all views" / "Define shear per view" (per
+  angle; per view setup if there is one angle) with `Define_shear_as`; the values are asked once the views exist, and
+  the shear is specified after the tiles are on their grid (its spacing follows the raw stacks) and before the angles
+  are rotated. HDF5 cannot hold sheared views and is refused with a shear.
+- **The loader wraps any image loader** (section 4 said: only viewer + multi-resolution loaders, "otherwise re-save
+  first"): `ShearViewerImgLoader( BasicImgLoader, sequenceDescription )`. N5, OME-Zarr and HDF5 are used as before;
+  any other loader (the Bio-Formats file-list loaders, the stack loaders, ...) is served as one level
+  (`ShearBaseSetupImgLoader`), the canvas still filled lazily. A loader that takes an image size from the view setup
+  must ask `WrappedImgLoaders.rawSize( setup )` (the raw stack of a sheared view setup, its own size is the canvas);
+  the file-list, Z1, DHM, SimView and SmartSPIM loaders do, and a base that still reports the canvas is refused with a
+  message that names the helper. Verified by running: `FileMapImgLoaderLOCI2`, `FileMapImgLoaderLOCI`,
+  `StackImgLoaderIJ`; changed by reading only: Z1, DHM, SimView, SmartSPIM (no test data).
+  `describeHiddenLevels` / `getHiddenMipmapResolutions` name the levels that are hidden. Legacy loaders cache the voxel
+  size at first use, so the loader's own `getVoxelSize` can still say the old z after a shear with a plane spacing; the
+  view setup has the right one.
+- The explorer starts BigDataViewer by itself for a sheared dataset exactly when it did for the unsheared one (it looks
+  below the loader of sheared views).
+- Tests: `TestSpecifyShear` (specify, XML, resave afterwards, content, changing a shear, hidden levels, the dialogs by
+  macro, the calibration rebuild); `TestDefineDatasetShear` (the two choices of the dataset definition on TIFF stacks,
+  with the raw files loaded directly and re-saved in the same go); `TestShearRawLoader` (the loader on raw files: file
+  list, stack loader, any loader; XML; resave; hidden levels); `TestShearResave.dialogByMacro` (the resave dialog
+  without a shear).
