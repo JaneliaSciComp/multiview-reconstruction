@@ -30,7 +30,6 @@ import java.net.URI;
 
 import org.jdom2.Element;
 
-import bdv.ViewerImgLoader;
 import mpicbg.spim.data.SpimDataInstantiationException;
 import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
 import mpicbg.spim.data.generic.sequence.BasicImgLoader;
@@ -42,6 +41,8 @@ import mpicbg.spim.data.generic.sequence.XmlIoBasicImgLoader;
  * Reads and writes the {@link ShearViewerImgLoader}: the element of the wrapped image loader nested in its own, as the
  * split loader does. The shear is not part of it, it is an attribute of the view setups
  * ({@link net.preibisch.mvrecon.fiji.spimdata.shear.Shear}); the wrapped loader gets the same sequence description.
+ * The wrapped loader can be any image loader that can be written to the XML (N5, OME-Zarr, HDF5; raw files, e.g. the
+ * Bio-Formats file-list loader).
  *
  * <pre>
  * &lt;ImageLoader format="shear.viewerimgloader"&gt;
@@ -148,11 +149,10 @@ public class XmlIoShearViewerImgLoader implements XmlIoBasicImgLoader< ShearView
 
 	private static ShearViewerImgLoader create( final BasicImgLoader underlying, final AbstractSequenceDescription< ?, ?, ? > sequenceDescription )
 	{
-		if ( !( underlying instanceof ViewerImgLoader ) )
-			throw new RuntimeException( "The loader of sheared views can only wrap a multi-resolution viewer image loader (N5, OME-Zarr, HDF5), not a " +
-					( underlying == null ? "null" : underlying.getClass().getSimpleName() ) + "." );
+		if ( underlying == null )
+			throw new RuntimeException( "The image loader that the sheared views wrap could not be read from the XML." );
 
-		return new ShearViewerImgLoader( ( ViewerImgLoader ) underlying, sequenceDescription );
+		return new ShearViewerImgLoader( underlying, sequenceDescription );
 	}
 
 	/*

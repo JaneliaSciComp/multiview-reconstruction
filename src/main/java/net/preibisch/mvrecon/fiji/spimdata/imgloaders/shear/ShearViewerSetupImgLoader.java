@@ -67,6 +67,13 @@ import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
  * </p>
  *
  * <p>
+ * The wrapped setup loader is the one of the wrapped image loader if that is a viewer and multi-resolution setup loader
+ * (N5, OME-Zarr, HDF5). Any other setup loader (raw files: the Bio-Formats file-list loaders, the stack loaders) is
+ * wrapped as a {@link ShearBaseSetupImgLoader} first, which serves its image as the one level there is; the canvas of
+ * such a view is filled from that image in the same way, cell by cell, the stack is never copied as a whole.
+ * </p>
+ *
+ * <p>
  * The sizes of the raw levels are assumed to be the same at all timepoints of a view setup (as a view setup has one
  * size); they are taken from the first timepoint at which the view is not missing.
  * </p>
@@ -92,7 +99,7 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 	 * @param imgLoader - the loader this setup loader belongs to (cache, cell size, log)
 	 * @param setupId - the id of the view setup
 	 * @param underlyingSetupImgLoader - the setup loader of the raw stacks, which must also be a
-	 * 		{@link MultiResolutionSetupImgLoader}
+	 * 		{@link MultiResolutionSetupImgLoader} (any other setup loader as a {@link ShearBaseSetupImgLoader})
 	 * @param geometry - the shear of the view setup, or null if it is not sheared
 	 */
 	public ShearViewerSetupImgLoader(
@@ -116,7 +123,10 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 	/** @return the shear of the view setup, or null if it is not sheared */
 	public ShearGeometry getGeometry() { return geometry; }
 
-	/** @return the setup loader of the raw stacks */
+	/**
+	 * @return the setup loader of the raw stacks: the one of the wrapped image loader, or the
+	 * 		{@link ShearBaseSetupImgLoader} around it if that is not a viewer and multi-resolution setup loader
+	 */
 	public ViewerSetupImgLoader< T, V > getUnderlyingSetupImgLoader() { return underlyingSetupImgLoader; }
 
 	/**
@@ -146,10 +156,55 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 		return levels[ level ];
 	}
 
+	/**
+	 * The levels of the wrapped setup loader that this setup loader does not serve: levels with a z factor that
+	 * averaged planes which the shear of the view setup puts more than 1 pixel apart
+	 * ({@link ShearGeometry#acceptsLevel(double[])}). Nothing is read and nothing is logged; it follows from the shear
+	 * this setup loader was created with ({@link ShearViewerImgLoader#reset()} after the shear of a view setup was
+	 * changed) and the levels the wrapped setup loader lists.
+	 *
+	 * @return the downsampling factors of the hidden levels, in the order of the wrapped setup loader; empty if the view
+	 * 		setup is not sheared or all levels are served
+	 */
+	public double[][] getHiddenMipmapResolutions()
+	{
+		if ( geometry == null )
+			return new double[ 0 ][];
+
+		final double[][] baseResolutions = underlyingSetupImgLoader.getMipmapResolutions();
+		final ArrayList< double[] > hidden = new ArrayList<>();
+
+		for ( int b = 0; b < baseResolutions.length; ++b )
+			if ( !servesBaseLevel( b, baseResolutions[ b ] ) )
+				hidden.add( baseResolutions[ b ].clone() );
+
+		return hidden.toArray( new double[ 0 ][] );
+	}
+
+	/** level 0 is the raw stack the shear is defined on; any other level has to pass the rule for existing levels */
+	private boolean servesBaseLevel( final int baseLevel, final double[] factors )
+	{
+		return baseLevel == 0 || geometry.acceptsLevel( factors );
+	}
+
 	@SuppressWarnings( "unchecked" )
 	private MultiResolutionSetupImgLoader< T > underlyingMultiResolution()
 	{
 		return ( MultiResolutionSetupImgLoader< T > ) underlyingSetupImgLoader;
+	}
+
+	/**
+	 * The raw image of a level to read from. Of a setup loader that was wrapped to become a viewer and multi-resolution
+	 * setup loader (raw files) the image that is shared by everything that only reads
+	 * ({@link ShearBaseSetupImgLoader#sharedImage(int, int)}): such a loader may read a whole stack per request.
+	 */
+	@SuppressWarnings( "unchecked" )
+	private RandomAccessibleInterval< T > rawImage( final int timepointId, final int baseLevel )
+	{
+		if ( underlyingSetupImgLoader instanceof ShearBaseSetupImgLoader )
+			return ( ( ShearBaseSetupImgLoader< T, V > ) underlyingSetupImgLoader ).sharedImage( timepointId, baseLevel );
+		else
+			return underlyingSetupImgLoader.getImage( timepointId, baseLevel );
 	}
 
 	/**
@@ -173,8 +228,7 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 
 			for ( int b = 0; b < baseResolutions.length; ++b )
 			{
-				// level 0 is the raw stack the shear is defined on
-				if ( b == 0 || geometry.acceptsLevel( baseResolutions[ b ] ) )
+				if ( servesBaseLevel( b, baseResolutions[ b ] ) )
 					accepted.add( b );
 				else
 					imgLoader.logOnce( "Sheared views: the pyramid level " + Arrays.toString( baseResolutions[ b ] ) + " is skipped for views with a shear of (" +
@@ -196,7 +250,9 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 
 				if ( b == 0 && !Arrays.equals( rawLevelSize, geometry.rawSize() ) )
 					throw new IllegalStateException( "The raw size stored with the shear of view setup " + setupId + " " + Arrays.toString( geometry.rawSize() ) +
-							" is not the size of its image " + Arrays.toString( rawLevelSize ) + "." );
+							" is not the size of its image " + Arrays.toString( rawLevelSize ) + " as the image loader below the loader of sheared views reports it" +
+							( Arrays.equals( rawLevelSize, geometry.level0().canvasSize() ) && !geometry.level0().isIdentity() ?
+									" (that is the size of the view setup: an image loader that takes the size of its images from the view setup has to use WrappedImgLoaders.rawSize)" : "" ) + "." );
 
 				baseLevels[ l ] = b;
 				mipmapResolutions[ l ] = baseResolutions[ b ].clone();
@@ -225,7 +281,7 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 		if ( size != null )
 			return size.dimensionsAsLongArray();
 		else
-			return underlyingSetupImgLoader.getImage( timepointId, baseLevel ).dimensionsAsLongArray();
+			return rawImage( timepointId, baseLevel ).dimensionsAsLongArray();
 	}
 
 	@Override
@@ -262,7 +318,12 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 		if ( levels[ level ].isIdentity() )
 			return underlyingSetupImgLoader.getVolatileImage( timepointId, baseLevels[ level ], hints );
 
-		return createCanvas( timepointId, level, LoadingStrategy.BUDGETED, getVolatileImageType() );
+		final V volatileType = getVolatileImageType();
+
+		if ( volatileType == null )
+			throw new UnsupportedOperationException( "The images of view setup " + setupId + " have no volatile type." );
+
+		return createCanvas( timepointId, level, LoadingStrategy.BUDGETED, volatileType );
 	}
 
 	/**
@@ -271,6 +332,13 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 	 */
 	private < S extends NativeType< S >, A extends ArrayDataAccess< A > > RandomAccessibleInterval< S > createCanvas( final int timepointId, final int level, final LoadingStrategy loadingStrategy, final S type )
 	{
+		// (a loader of any kind can be below: its pixels have to be stored in arrays to be copied into the cells)
+		final Object imageType = getImageType();
+
+		if ( !( imageType instanceof NativeType ) )
+			throw new UnsupportedOperationException( "The images of view setup " + setupId + " have the pixel type " + ( imageType == null ? "null" : imageType.getClass().getSimpleName() ) +
+					", which the loader of sheared views cannot re-index (it is not a native type)." );
+
 		final int priority = levels.length - 1 - level;
 		final CacheHints cacheHints = new CacheHints( loadingStrategy, priority, false );
 		final int[] cellSize = imgLoader.cellSize().clone();
@@ -296,6 +364,11 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 		private volatile PrimitiveBlocks< T > blocks;
 		private long[] actualSize;
 
+		// held for as long as this loader lives (the image a loader of raw files shares among its readers is kept only
+		// while someone holds it)
+		@SuppressWarnings( "unused" )
+		private RandomAccessibleInterval< T > heldRawImage;
+
 		CanvasCellLoader( final int timepointId, final int level, final int[] cellSize )
 		{
 			this.timepointId = timepointId;
@@ -314,7 +387,8 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 					if ( blocks != null )
 						return blocks;
 
-					RandomAccessibleInterval< T > raw = underlyingSetupImgLoader.getImage( timepointId, baseLevels[ level ] );
+					RandomAccessibleInterval< T > raw = rawImage( timepointId, baseLevels[ level ] );
+					heldRawImage = raw;
 
 					if ( !Views.isZeroMin( raw ) )
 						raw = Views.zeroMin( raw );
@@ -468,8 +542,9 @@ public class ShearViewerSetupImgLoader< T extends NativeType< T >, V extends Vol
 	}
 
 	/**
-	 * @return the voxel size the wrapped loader reports (the z voxel size of a sheared view is the plane spacing along
-	 * 		the optical axis)
+	 * @return the voxel size the wrapped loader reports, null if it reports none. The z voxel size of a sheared view is
+	 * 		the plane spacing along the optical axis: that is what the view setup has and what a container written by the
+	 * 		resave reports; a loader of raw files that reads the voxel size from the file reports what the file says
 	 */
 	@Override
 	public VoxelDimensions getVoxelSize( final int timepointId )

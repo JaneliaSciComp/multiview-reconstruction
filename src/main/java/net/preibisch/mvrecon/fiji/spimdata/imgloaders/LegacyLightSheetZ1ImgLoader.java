@@ -45,6 +45,7 @@ import mpicbg.spim.data.sequence.Tile;
 import mpicbg.spim.data.sequence.TimePoint;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Cursor;
+import net.imglib2.Dimensions;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.img.Img;
 import net.imglib2.img.ImgFactory;
@@ -165,9 +166,12 @@ public class LegacyLightSheetZ1ImgLoader extends AbstractImgFactoryImgLoader
 
 		if ( vs.hasSize() )
 		{
-			dim = new int[ vs.getSize().numDimensions() ];
-			for ( int d = 0; d < vs.getSize().numDimensions(); ++d )
-				dim[ d ] = (int)vs.getSize().dimension( d );
+			// the size of the stored image: for a sheared view setup the raw stack, its own size is the canvas
+			final Dimensions size = WrappedImgLoaders.rawSize( vs );
+
+			dim = new int[ size.numDimensions() ];
+			for ( int d = 0; d < size.numDimensions(); ++d )
+				dim[ d ] = (int)size.dimension( d );
 		}
 		else
 		{

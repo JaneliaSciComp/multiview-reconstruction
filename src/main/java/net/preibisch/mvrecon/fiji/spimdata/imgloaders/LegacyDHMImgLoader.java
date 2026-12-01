@@ -106,7 +106,7 @@ public class LegacyDHMImgLoader extends AbstractImgLoader
 	public RandomAccessibleInterval< UnsignedShortType > getImage( final ViewId view )
 	{
 		final BasicViewDescription< ? > vd = sd.getViewDescriptions().get( view );
-		final Dimensions d = vd.getViewSetup().getSize();
+		final Dimensions d = WrappedImgLoaders.rawSize( vd.getViewSetup() ); // of a sheared view setup: its raw stack
 		final VoxelDimensions dv = vd.getViewSetup().getVoxelSize();
 
 		final ArrayImg< UnsignedShortType, ? > img = ArrayImgs.unsignedShorts( d.dimension( 0 ), d.dimension( 1 ), d.dimension( 2 ) );
@@ -131,7 +131,7 @@ public class LegacyDHMImgLoader extends AbstractImgLoader
 	protected void loadMetaData( ViewId view )
 	{
 		final BasicViewDescription< ? > vd = sd.getViewDescriptions().get( view );
-		final Dimensions d = vd.getViewSetup().getSize();
+		final Dimensions d = WrappedImgLoaders.rawSize( vd.getViewSetup() ); // of a sheared view setup: its raw stack
 		final VoxelDimensions dv = vd.getViewSetup().getVoxelSize();
 
 		updateMetaDataCache( view, (int)d.dimension( 0 ), (int)d.dimension( 1 ), (int)d.dimension( 2 ), dv.dimension( 0 ), dv.dimension( 1 ), dv.dimension( 2 ) );

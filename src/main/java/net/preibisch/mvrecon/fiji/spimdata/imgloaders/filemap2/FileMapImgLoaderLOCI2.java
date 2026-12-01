@@ -54,6 +54,7 @@ import net.imglib2.type.NativeType;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.CloseableThreadLocal;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.util.BioformatsReaderUtils;
 import util.ImgLib2Tools;
 
@@ -206,7 +207,8 @@ public class FileMapImgLoaderLOCI2 implements ImgLoader, FileMapGettable
 		public Dimensions getImageSize( int timepointId )
 		{
 			// NB: in all current uses we should have size information in the sd
-			return getViewSetup( timepointId ).getSize();
+			// (the size of the stored image: for a sheared view setup the raw stack, its own size is the canvas)
+			return WrappedImgLoaders.rawSize( getViewSetup( timepointId ) );
 		}
 
 		@Override

@@ -171,10 +171,12 @@ public class LegacyFileMapImgLoaderLOCI extends AbstractImgFactoryImgLoader
 		BasicViewDescription< ? > vd = sd.getViewDescriptions().get( view );
 
 		// we already read view sizes and voxel dimensions when setting up sd
-		// here, we pass them to the ImgLoaders metaDataCache, so that that knows the sizes as well		
-		int d0 = (int) vd.getViewSetup().getSize().dimension( 0 );
-		int d1 = (int) vd.getViewSetup().getSize().dimension( 1 );
-		int d2 = (int) vd.getViewSetup().getSize().dimension( 2 );
+		// here, we pass them to the ImgLoaders metaDataCache, so that that knows the sizes as well
+		// (the size of the stored image: for a sheared view setup the raw stack, its own size is the canvas)
+		final Dimensions size = WrappedImgLoaders.rawSize( vd.getViewSetup() );
+		int d0 = (int) size.dimension( 0 );
+		int d1 = (int) size.dimension( 1 );
+		int d2 = (int) size.dimension( 2 );
 		
 		double vox0 = vd.getViewSetup().getVoxelSize().dimension( 0 );
 		double vox1 = vd.getViewSetup().getVoxelSize().dimension( 1 );
@@ -220,10 +222,12 @@ public class LegacyFileMapImgLoaderLOCI extends AbstractImgFactoryImgLoader
 		final Tile tile = getTile( vd );
 
 		// we assume the size to have been set beforehand
+		// (the size of the stored image: for a sheared view setup the raw stack, its own size is the canvas)
+		final Dimensions size = WrappedImgLoaders.rawSize( vs );
 		final int[] dim;
-		dim = new int[vs.getSize().numDimensions()];
-		for ( int d = 0; d < vs.getSize().numDimensions(); ++d )
-			dim[d] = (int) vs.getSize().dimension( d );
+		dim = new int[size.numDimensions()];
+		for ( int d = 0; d < size.numDimensions(); ++d )
+			dim[d] = (int) size.dimension( d );
 
 		final Img< T > img = getImgFactory().imgFactory( type ).create( dim );
 

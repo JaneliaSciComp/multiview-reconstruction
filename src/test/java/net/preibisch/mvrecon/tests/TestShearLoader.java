@@ -322,7 +322,7 @@ public class TestShearLoader
 	static void assertSetup( final SpimData2 data, final int setup, final double[] shear )
 	{
 		final ShearViewerSetupImgLoader< UnsignedShortType, VolatileUnsignedShortType > sil = setupLoader( data, setup );
-		final ViewerSetupImgLoader< ?, ? > base = loader( data ).getUnderlyingImgLoader().getSetupImgLoader( setup );
+		final ViewerSetupImgLoader< ?, ? > base = ( ViewerSetupImgLoader< ?, ? > ) loader( data ).getUnderlyingImgLoader().getSetupImgLoader( setup );
 
 		assertTrue( sil.getImageType() instanceof UnsignedShortType );
 		assertTrue( sil.getVolatileImageType() instanceof VolatileUnsignedShortType );
@@ -1022,7 +1022,7 @@ public class TestShearLoader
 			for ( int s = 0; s < shears.length; ++s )
 			{
 				final ShearViewerSetupImgLoader< UnsignedShortType, VolatileUnsignedShortType > sil = setupLoader( d, s );
-				final ViewerSetupImgLoader< ?, ? > base = loader( d ).getUnderlyingImgLoader().getSetupImgLoader( s );
+				final ViewerSetupImgLoader< ?, ? > base = ( ViewerSetupImgLoader< ?, ? > ) loader( d ).getUnderlyingImgLoader().getSetupImgLoader( s );
 
 				// the raw images are copied as blocks, not pixel by pixel
 				PrimitiveBlocks.of( ( ( MultiResolutionSetupImgLoader< UnsignedShortType > ) base ).getImage( 0, 0 ), OnFallback.FAIL );

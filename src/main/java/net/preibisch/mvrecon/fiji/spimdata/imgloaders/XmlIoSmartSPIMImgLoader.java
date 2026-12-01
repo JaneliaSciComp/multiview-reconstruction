@@ -116,7 +116,7 @@ public class XmlIoSmartSPIMImgLoader implements XmlIoBasicImgLoader< SmartSPIMIm
 
 			metadata.xyRes = vs.getVoxelSize().dimension( 0 );
 			metadata.zRes = vs.getVoxelSize().dimension( 2 );
-			metadata.dimensions = vs.getSize().dimensionsAsLongArray();
+			metadata.dimensions = WrappedImgLoaders.rawSize( vs ).dimensionsAsLongArray(); // of a sheared view setup: its raw stack
 
 			metadata.xTileLocations = 
 					Arrays.stream( XmlHelpers.getLongArray( elem, X_TILES_TAG )).boxed().collect(Collectors.toList());

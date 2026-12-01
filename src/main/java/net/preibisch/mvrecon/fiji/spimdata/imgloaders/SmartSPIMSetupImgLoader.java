@@ -79,7 +79,7 @@ public class SmartSPIMSetupImgLoader implements SetupImgLoader< UnsignedShortTyp
 	@Override
 	public Dimensions getImageSize( final int timepointId )
 	{
-		return setup.getSize();
+		return WrappedImgLoaders.rawSize( setup ); // of a sheared view setup: its raw stack
 	}
 
 	@Override

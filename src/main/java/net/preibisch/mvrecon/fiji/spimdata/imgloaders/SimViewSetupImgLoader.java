@@ -104,6 +104,9 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 		final BasicViewDescription< ? > vd = sequenceDescription.getViewDescriptions().get( view );
 		final BasicViewSetup vs = vd.getViewSetup();
 
+		// the size of the stored image: for a sheared view setup the raw stack, its own size is the canvas
+		final Dimensions size = WrappedImgLoaders.rawSize( vs );
+
 		final TimePoint t = vd.getTimePoint();
 		final Angle a = LegacyLightSheetZ1ImgLoader.getAngle( vd );
 		final Channel c = LegacyLightSheetZ1ImgLoader.getChannel( vd );
@@ -125,8 +128,8 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 		else
 			fi.fileType = FileInfo.GRAY16_UNSIGNED;
 			
-		fi.width = (int)vs.getSize().dimension( 0 );
-		fi.height = (int)vs.getSize().dimension( 1 );
+		fi.width = (int)size.dimension( 0 );
+		fi.height = (int)size.dimension( 1 );
 		fi.intelByteOrder = littleEndian;
 
 		if ( patternParser.replacePlanes == null )
@@ -138,7 +141,7 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 							t.getId(), c.getId(), cam, angle, 0,
 							patternParser.numDigitsTimepoints, patternParser.numDigitsChannels, patternParser.numDigitsCams, patternParser.numDigitsAngles, 0)[0] );
 
-			fi.nImages = (int)vs.getSize().dimension( 2 );
+			fi.nImages = (int)size.dimension( 2 );
 
 			System.out.println( fi );
 
@@ -166,7 +169,7 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 
 			final ImageStack stack = new ImageStack( fi.width, fi.height );
 
-			for ( int plane = 0; plane < vs.getSize().dimension( 2 ); ++plane )
+			for ( int plane = 0; plane < size.dimension( 2 ); ++plane )
 			{
 				final File rawFile = new File( angleFolder, 
 						SimViewMetaData.getFileNamesFor(
@@ -190,7 +193,7 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 		{
 			RandomAccessibleInterval< UnsignedByteType > img = ImageJFunctions.wrap( imp );
 
-			img = fixSizeIfNecessary( img, vs.getSize(), view );
+			img = fixSizeIfNecessary( img, size, view );
 
 			if ( img == null )
 				throw new RuntimeException( "Could not load viewId=" + view.getViewSetupId() + ", tpId=" + view.getTimePointId() );
@@ -202,7 +205,7 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 		{
 			RandomAccessibleInterval< UnsignedShortType > img = ImageJFunctions.wrap( imp );
 
-			img = fixSizeIfNecessary( img, vs.getSize(), view );
+			img = fixSizeIfNecessary( img, size, view );
 
 			if ( img == null )
 				throw new RuntimeException( "Could not load viewId=" + view.getViewSetupId() + ", tpId=" + view.getTimePointId() );
@@ -287,7 +290,7 @@ public class SimViewSetupImgLoader implements SetupImgLoader< UnsignedShortType 
 		final BasicViewDescription< ? > vd = sequenceDescription.getViewDescriptions().get( view );
 		final BasicViewSetup vs = vd.getViewSetup();
 		
-		return vs.getSize();
+		return WrappedImgLoaders.rawSize( vs ); // of a sheared view setup: its raw stack
 	}
 
 	@Override

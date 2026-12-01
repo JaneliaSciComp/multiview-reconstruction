@@ -23,11 +23,15 @@
 package net.preibisch.mvrecon.fiji.spimdata.imgloaders;
 
 import mpicbg.spim.data.generic.sequence.BasicImgLoader;
+import mpicbg.spim.data.generic.sequence.BasicViewSetup;
+import net.imglib2.Dimensions;
+import net.imglib2.FinalDimensions;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.flatfield.FlatfieldCorrectionWrappedImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear.ShearViewerImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitMultiResolutionImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 
 /**
  * Seeing through image loaders that wrap another image loader. A dataset's image loader may be a chain: the loader of
@@ -45,6 +49,8 @@ import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLo
  * <li>{@link #base(BasicImgLoader)}: the loader below ALL wrapping loaders, the one that reads the stored images. Mind
  * that the view setups of a split dataset are not the view setups of that loader.</li>
  * <li>{@link #find(BasicImgLoader, Class)}: the first loader of a type in the chain, from the top.</li>
+ * <li>{@link #rawSize(BasicViewSetup)}: the other direction, for the loader at the bottom of the chain: the size of the
+ * image it has to read for a view setup, which is not the size of a sheared view setup.</li>
  * </ul>
  */
 public class WrappedImgLoaders
@@ -122,5 +128,23 @@ public class WrappedImgLoaders
 				return type.cast( loader );
 
 		return null;
+	}
+
+	/**
+	 * The size of the stored image of a view setup, for an image loader that reads stored images and takes their size
+	 * from the dataset instead of the file (the Bio-Formats file-list loaders, the Zeiss Z1, SimView, SmartSPIM and DHM
+	 * loaders): the size of the view setup, and for a sheared (stage-scanned) view setup the size of its raw stack
+	 * ({@link Shear#getRawSize()}). The size of a sheared view setup is the canvas that the {@link ShearViewerImgLoader}
+	 * above such a loader serves, the zero-padded box around the re-indexed stack; the file holds the raw stack.
+	 *
+	 * @param setup - a view setup
+	 * @return the size of the image that is stored for it: {@code setup.getSize()} itself (which may be null) if the view
+	 * 		setup is not sheared, otherwise the size of its raw stack
+	 */
+	public static Dimensions rawSize( final BasicViewSetup setup )
+	{
+		final Shear shear = Shear.of( setup );
+
+		return shear == null ? setup.getSize() : new FinalDimensions( shear.getRawSize() );
 	}
 }

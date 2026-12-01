@@ -22,8 +22,15 @@
  */
 package net.preibisch.mvrecon.fiji.spimdata.imgloaders.shear;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 
@@ -34,6 +41,8 @@ import bdv.cache.SharedQueue;
 import bdv.img.cache.VolatileGlobalCellCache;
 import bdv.img.n5.N5ImageLoader;
 import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
+import mpicbg.spim.data.generic.sequence.BasicSetupImgLoader;
 import mpicbg.spim.data.generic.sequence.BasicViewSetup;
 import mpicbg.spim.data.sequence.MultiResolutionImgLoader;
 import mpicbg.spim.data.sequence.MultiResolutionSetupImgLoader;
@@ -56,14 +65,21 @@ import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
  * <li>The shear of a view setup is read from the view setup ({@link Shear#of(BasicViewSetup)}), not stored in the
  * loader. A view setup without it is passed through unchanged: its {@link #getSetupImgLoader(int) setup loader}
  * forwards every call to the wrapped loader.</li>
- * <li>The wrapped loader has to be both a {@link ViewerImgLoader} and a {@link MultiResolutionImgLoader} (N5, OME-Zarr,
- * HDF5); {@link #getUnderlyingImgLoader()} gives it.</li>
+ * <li>The wrapped loader can be any image loader; {@link #getUnderlyingImgLoader()} gives it. The setup loaders of a
+ * loader that is both a {@link ViewerImgLoader} and a {@link MultiResolutionImgLoader} (N5, OME-Zarr, HDF5) are used as
+ * they are, with all their pyramid levels. The setup loaders of any other loader (raw files: the Bio-Formats file-list
+ * loaders, the stack loaders; a shear can be specified on a dataset as it was defined) are served as one level, the
+ * raw stack (with their own levels, should they have any), see {@link ShearBaseSetupImgLoader}. Such a loader must
+ * read the raw stack, although the size of a sheared view setup is the canvas: a loader that takes the size of its
+ * images from the view setup uses
+ * {@link net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders#rawSize(BasicViewSetup)}.</li>
  * <li>The canvas of a level is a lazily cached cell image (the same kind of image the N5 loader returns), whose cells
  * are filled by block copies from the raw level with the offset of each plane. Block-based code and prefetching
  * therefore see an ordinary cell image. The volatile version shares the cells.</li>
  * <li>Pyramid levels with a z factor that averaged planes more than 1 pixel apart are skipped
  * ({@link net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry#acceptsLevel(double[])}), so the levels of a sheared
- * view setup can be fewer than those of the wrapped loader.</li>
+ * view setup can be fewer than those of the wrapped loader. {@link #getHiddenMipmapResolutions(int)} lists them,
+ * {@link #describeHiddenLevels(Collection)} says it in a few lines for many view setups.</li>
  * </ul>
  */
 public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImgLoader
@@ -74,7 +90,7 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 	 */
 	public static int[] defaultCellSize = new int[] { 256, 256, 1 };
 
-	final ViewerImgLoader underlyingImgLoader;
+	final BasicImgLoader underlyingImgLoader;
 
 	/**
 	 * The sequence description this loader belongs to, the view setups of which carry the shear
@@ -97,17 +113,29 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 	private SharedQueue requestedSharedQueue;
 
 	/**
-	 * @param underlyingImgLoader - the loader of the raw stacks; it must also be a {@link MultiResolutionImgLoader}
+	 * @param underlyingImgLoader - the loader of the raw stacks (N5, OME-Zarr, HDF5 or any other viewer image loader)
 	 * @param sequenceDescription - the sequence description this loader is (or will be) the image loader of; the shear
 	 * 		of every view setup is read from its view setups when the setup is first asked for
 	 */
 	public ShearViewerImgLoader( final ViewerImgLoader underlyingImgLoader, final AbstractSequenceDescription< ?, ?, ? > sequenceDescription )
 	{
+		this( ( BasicImgLoader ) underlyingImgLoader, sequenceDescription );
+	}
+
+	/**
+	 * @param underlyingImgLoader - the loader of the raw stacks, of any kind: a multi-resolution viewer image loader
+	 * 		(N5, OME-Zarr, HDF5) is served with its pyramid, any other loader (raw files) as one level
+	 * @param sequenceDescription - the sequence description this loader is (or will be) the image loader of; the shear
+	 * 		of every view setup is read from its view setups when the setup is first asked for
+	 */
+	public ShearViewerImgLoader( final BasicImgLoader underlyingImgLoader, final AbstractSequenceDescription< ?, ?, ? > sequenceDescription )
+	{
 		if ( underlyingImgLoader == null || sequenceDescription == null )
 			throw new IllegalArgumentException( "The loader of sheared views needs an underlying image loader and a sequence description." );
 
-		if ( !( underlyingImgLoader instanceof MultiResolutionImgLoader ) )
-			throw new IllegalArgumentException( "The loader of sheared views can only wrap a multi-resolution viewer image loader (N5, OME-Zarr, HDF5), not a " + underlyingImgLoader.getClass().getSimpleName() + "." );
+		// it would re-index the canvas of the loader below, whose size is not the raw size of the shear
+		if ( underlyingImgLoader instanceof ShearViewerImgLoader )
+			throw new IllegalArgumentException( "The image loader is the loader of sheared views already; it cannot be wrapped by another one (reset() makes it follow a changed shear)." );
 
 		this.underlyingImgLoader = underlyingImgLoader;
 		this.sequenceDescription = sequenceDescription;
@@ -116,9 +144,15 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 	/**
 	 * @return the wrapped loader of the raw stacks
 	 */
-	public ViewerImgLoader getUnderlyingImgLoader()
+	public BasicImgLoader getUnderlyingImgLoader()
 	{
 		return underlyingImgLoader;
+	}
+
+	/** the wrapped loader as a viewer image loader (fetcher threads, queue, cache control), null if it is none */
+	private ViewerImgLoader underlyingViewerImgLoader()
+	{
+		return underlyingImgLoader instanceof ViewerImgLoader ? ( ViewerImgLoader ) underlyingImgLoader : null;
 	}
 
 	/**
@@ -175,10 +209,16 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 
 	private ShearViewerSetupImgLoader< ?, ? > createSetupImgLoader( final int setupId )
 	{
-		final ViewerSetupImgLoader< ?, ? > underlying = underlyingImgLoader.getSetupImgLoader( setupId );
+		final BasicSetupImgLoader< ? > base = underlyingImgLoader.getSetupImgLoader( setupId );
 
-		if ( !( underlying instanceof MultiResolutionSetupImgLoader ) )
-			throw new IllegalStateException( "The setup image loader of view setup " + setupId + " (" + underlying.getClass().getSimpleName() + ") is not a multi-resolution setup image loader." );
+		if ( base == null )
+			throw new IllegalStateException( "The image loader that the sheared views wrap (" + underlyingImgLoader.getClass().getSimpleName() + ") has no setup image loader for view setup " + setupId + "." );
+
+		// a viewer and multi-resolution setup loader (N5, OME-Zarr, HDF5) as it is; any other with what it has: its one
+		// image as the only level (raw files), or its levels without volatile images
+		final ViewerSetupImgLoader< ?, ? > underlying = base instanceof ViewerSetupImgLoader && base instanceof MultiResolutionSetupImgLoader
+				? ( ViewerSetupImgLoader< ?, ? > ) base
+				: new ShearBaseSetupImgLoader<>( Cast.unchecked( base ) );
 
 		final BasicViewSetup setup = sequenceDescription.getViewSetups().get( setupId );
 		final Shear shear = Shear.of( setup );
@@ -188,6 +228,126 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 			throw new IllegalStateException( "View setup " + setupId + " refers to a shear that was not read from the XML. Its attribute '" + Shear.NAME + "' is not registered (see Shear.checkAttributeRegistry()); load the dataset with XmlIoSpimData2." );
 
 		return new ShearViewerSetupImgLoader<>( this, setupId, Cast.unchecked( underlying ), shear == null ? null : shear.geometry() );
+	}
+
+	/**
+	 * The pyramid levels of the wrapped loader that are hidden for a view setup: levels with a z factor that averaged
+	 * planes which the shear of the view setup puts more than 1 pixel apart
+	 * ({@link ShearViewerSetupImgLoader#getHiddenMipmapResolutions()}). It follows from the shear the setup loader was
+	 * created with: call {@link #reset()} after the shear of a view setup was changed.
+	 *
+	 * @param setupId - a view setup
+	 * @return the downsampling factors of its hidden levels; empty if it is not sheared or all levels are served
+	 */
+	public double[][] getHiddenMipmapResolutions( final int setupId )
+	{
+		return getSetupImgLoader( setupId ).getHiddenMipmapResolutions();
+	}
+
+	/**
+	 * Says in a few lines which pyramid levels of the wrapped loader are hidden for which view setups
+	 * ({@link #getHiddenMipmapResolutions(int)}): one line for all view setups that have the same number of levels below
+	 * and the same hidden ones, e.g.
+	 *
+	 * <pre>
+	 * Sheared views: 3 of 6 resolution levels of view setups 0-1 cannot be used with their shear ({16,16,2}, {32,32,4}, {64,64,8}: they average planes that are more than 1 pixel apart) and are hidden; resave the dataset to rebuild them.
+	 * </pre>
+	 *
+	 * Nothing is logged here, the caller prints the lines. The levels of every view setup are asked from the wrapped
+	 * loader, images are not opened.
+	 *
+	 * @param setupIds - the ids of the view setups to look at, null = all view setups of the sequence description
+	 * @return the lines; empty if no level of these view setups is hidden
+	 */
+	public List< String > describeHiddenLevels( final Collection< Integer > setupIds )
+	{
+		final TreeSet< Integer > ids = new TreeSet<>( setupIds != null ? setupIds : sequenceDescription.getViewSetups().keySet() );
+
+		// (number of levels below, hidden levels) -> view setups, in the order of the first view setup
+		final LinkedHashMap< String, List< Integer > > groups = new LinkedHashMap<>();
+		final LinkedHashMap< String, double[][] > hiddenOfGroup = new LinkedHashMap<>();
+		final LinkedHashMap< String, Integer > levelsOfGroup = new LinkedHashMap<>();
+
+		for ( final int id : ids )
+		{
+			final ShearViewerSetupImgLoader< ?, ? > setupImgLoader = getSetupImgLoader( id );
+			final double[][] hidden = setupImgLoader.getHiddenMipmapResolutions();
+
+			if ( hidden.length == 0 )
+				continue;
+
+			final int numLevels = setupImgLoader.getUnderlyingSetupImgLoader().numMipmapLevels();
+			final String key = numLevels + ":" + Arrays.deepToString( hidden );
+
+			groups.computeIfAbsent( key, k -> new ArrayList<>() ).add( id );
+			hiddenOfGroup.putIfAbsent( key, hidden );
+			levelsOfGroup.putIfAbsent( key, numLevels );
+		}
+
+		final ArrayList< String > lines = new ArrayList<>();
+
+		for ( final Map.Entry< String, List< Integer > > group : groups.entrySet() )
+		{
+			final double[][] hidden = hiddenOfGroup.get( group.getKey() );
+			final boolean oneSetup = group.getValue().size() == 1;
+			final boolean oneLevel = hidden.length == 1;
+
+			final StringBuilder factors = new StringBuilder();
+
+			for ( final double[] f : hidden )
+				factors.append( factors.length() == 0 ? "" : ", " ).append( factorsToString( f ) );
+
+			lines.add( "Sheared views: " + hidden.length + " of " + levelsOfGroup.get( group.getKey() ) + " resolution levels of view setup" + ( oneSetup ? " " : "s " ) + rangesToString( group.getValue() ) +
+					" cannot be used with " + ( oneSetup ? "its" : "their" ) + " shear (" + factors + ": " + ( oneLevel ? "it averages" : "they average" ) + " planes that are more than 1 pixel apart) and " +
+					( oneLevel ? "is" : "are" ) + " hidden; resave the dataset to rebuild " + ( oneLevel ? "it" : "them" ) + "." );
+		}
+
+		return lines;
+	}
+
+	/** {16,16,2}; factors that are not whole numbers as they are */
+	private static String factorsToString( final double[] factors )
+	{
+		final StringBuilder s = new StringBuilder( "{" );
+
+		for ( int d = 0; d < factors.length; ++d )
+		{
+			if ( d > 0 )
+				s.append( "," );
+
+			if ( factors[ d ] == Math.rint( factors[ d ] ) && Math.abs( factors[ d ] ) < 1e15 )
+				s.append( ( long ) factors[ d ] );
+			else
+				s.append( factors[ d ] );
+		}
+
+		return s.append( "}" ).toString();
+	}
+
+	/** ascending ids as ids and ranges: 0-3, 8, 10-11 */
+	private static String rangesToString( final List< Integer > ascendingIds )
+	{
+		final StringBuilder s = new StringBuilder();
+
+		for ( int i = 0; i < ascendingIds.size(); )
+		{
+			int j = i;
+
+			while ( j + 1 < ascendingIds.size() && ascendingIds.get( j + 1 ) == ascendingIds.get( j ) + 1 )
+				++j;
+
+			if ( s.length() > 0 )
+				s.append( ", " );
+
+			s.append( ascendingIds.get( i ) );
+
+			if ( j > i )
+				s.append( "-" ).append( ascendingIds.get( j ) );
+
+			i = j + 1;
+		}
+
+		return s.toString();
 	}
 
 	/**
@@ -275,7 +435,8 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 
 					// one pool of fetcher threads for the canvas cells and for the images that are passed through
 					// (no effect if the underlying loader is in use already)
-					underlyingImgLoader.setCreatedSharedQueue( queue );
+					if ( underlyingViewerImgLoader() != null )
+						underlyingViewerImgLoader().setCreatedSharedQueue( queue );
 				}
 
 				cache = new VolatileGlobalCellCache( queue );
@@ -286,7 +447,8 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 	}
 
 	/**
-	 * Touches the metadata of the wrapped loader in advance (N5 and OME-Zarr), as the split loader does.
+	 * Touches the metadata of the wrapped loader in advance (N5 and OME-Zarr), as the split loader does. There is nothing
+	 * to do for other loaders.
 	 *
 	 * @param parallelism - the number of threads
 	 * @return represents completion of the prefetching, or null if the wrapped loader does not support it
@@ -305,19 +467,23 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 	public synchronized void setNumFetcherThreads( final int n )
 	{
 		requestedNumFetcherThreads = n;
-		underlyingImgLoader.setNumFetcherThreads( n );
+
+		if ( underlyingViewerImgLoader() != null )
+			underlyingViewerImgLoader().setNumFetcherThreads( n );
 	}
 
 	@Override
 	public synchronized void setCreatedSharedQueue( final SharedQueue createdSharedQueue )
 	{
 		requestedSharedQueue = createdSharedQueue;
-		underlyingImgLoader.setCreatedSharedQueue( createdSharedQueue );
+
+		if ( underlyingViewerImgLoader() != null )
+			underlyingViewerImgLoader().setCreatedSharedQueue( createdSharedQueue );
 	}
 
 	/**
-	 * @return a cache control for the canvas cells of this loader and for the cache of the wrapped loader, whose
-	 * 		volatile images are served for view setups and levels that are passed through
+	 * @return a cache control for the canvas cells of this loader and for the cache of the wrapped loader (if it is a
+	 * 		viewer image loader), whose volatile images are served for view setups and levels that are passed through
 	 */
 	@Override
 	public CacheControl getCacheControl()
@@ -333,7 +499,7 @@ public class ShearViewerImgLoader implements ViewerImgLoader, MultiResolutionImg
 				final CacheControl.CacheControls controls = new CacheControl.CacheControls();
 				controls.addCacheControl( queue );
 
-				final CacheControl underlying = underlyingImgLoader.getCacheControl();
+				final CacheControl underlying = underlyingViewerImgLoader() == null ? null : underlyingViewerImgLoader().getCacheControl();
 
 				if ( underlying != null )
 					controls.addCacheControl( underlying );
