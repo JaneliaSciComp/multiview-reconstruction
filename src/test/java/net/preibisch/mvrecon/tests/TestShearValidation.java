@@ -60,6 +60,7 @@ import net.imglib2.realtransform.AffineGet;
 import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.integer.UnsignedShortType;
 import net.imglib2.type.volatiles.VolatileUnsignedShortType;
+import net.preibisch.mvrecon.fiji.plugin.Specify_Shear;
 import net.preibisch.mvrecon.fiji.plugin.Validate_Shear;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
@@ -843,8 +844,9 @@ public class TestShearValidation
 		addShear( data, 4, -1.3 );
 
 		final int action = Validate_Shear.defaultAction;
-		final double warn = Validate_Shear.defaultMaxLeftover, drop = Validate_Shear.defaultMaxLeftoverForPoints, x = Validate_Shear.defaultNewShearX, y = Validate_Shear.defaultNewShearY;
-		final boolean isTrue = Validate_Shear.defaultNewShearIsTrue;
+		final double warn = Validate_Shear.defaultMaxLeftover, drop = Validate_Shear.defaultMaxLeftoverForPoints, x = Specify_Shear.defaultShearX, y = Specify_Shear.defaultShearY;
+		final boolean isTrue = Specify_Shear.defaultNewShearIsTrue;
+		final int mode = Specify_Shear.defaultMode;
 
 		try
 		{
@@ -865,10 +867,16 @@ public class TestShearValidation
 			assertTrue( validateByMacro( "warn_above=0.8 action=[" + Validate_Shear.actions[ Validate_Shear.REROUND_ABOVE ] + "]", data, all ) );
 			assertArrayEquals( new long[] { 2, 0 }, ShearGeometry.of( data.getSequenceDescription().getViewSetups().get( 4 ) ).level0().integerShear() );
 
-			// a new shear for the selected views, as the true one
-			final List< ViewId > selected = Arrays.asList( new ViewId( 0, 0 ), new ViewId( 1, 0 ), new ViewId( 0, 2 ) );
+			// a new shear for selected views, as the true one: that is "Specify Shear" now, which re-rounds view setups
+			// that are sheared already (the dialog of the validation no longer offers it)
+			final List< ViewId > selected = Arrays.asList( new ViewId( 0, 0 ), new ViewId( 1, 0 ) );
 
-			assertTrue( validateByMacro( "action=[" + Validate_Shear.actions[ Validate_Shear.SET_SHEAR ] + "] new_shear_x=-3.4 new_shear_y=1.2 new_shear_corrects_the_calibration", data, selected ) );
+			final Specify_Shear.Specification specification = TestSpecifyShear.queryByMacro(
+					"define_shear_as=[Shear in pixels per plane] shear_x=-3.4 shear_y=1.2 plane_spacing=0 new_shear_corrects_the_calibration", data, selected );
+
+			assertNotNull( specification );
+			assertTrue( specification.newShearIsTrue );
+			assertSame( data, Specify_Shear.specify( data, selected, specification ) );
 			assertTrue( Shear.of( data.getSequenceDescription().getViewSetups().get( 0 ) ).hasValues( -3.4, 1.2, TestShearLoader.RAW ) );
 			assertTrue( Shear.of( data.getSequenceDescription().getViewSetups().get( 1 ) ).hasValues( 3.4, 0, TestShearLoader.RAW ) );
 			assertArrayEquals( new double[] { -0.4, 0.2 }, leftover( data, 1, 0 ), 1e-9 );
@@ -882,9 +890,10 @@ public class TestShearValidation
 			Validate_Shear.defaultAction = action;
 			Validate_Shear.defaultMaxLeftover = warn;
 			Validate_Shear.defaultMaxLeftoverForPoints = drop;
-			Validate_Shear.defaultNewShearX = x;
-			Validate_Shear.defaultNewShearY = y;
-			Validate_Shear.defaultNewShearIsTrue = isTrue;
+			Specify_Shear.defaultShearX = x;
+			Specify_Shear.defaultShearY = y;
+			Specify_Shear.defaultNewShearIsTrue = isTrue;
+			Specify_Shear.defaultMode = mode;
 		}
 	}
 

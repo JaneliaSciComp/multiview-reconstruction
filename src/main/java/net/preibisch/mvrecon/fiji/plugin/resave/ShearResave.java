@@ -57,6 +57,8 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.CorrespondingInterestP
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPointLists;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.ViewInterestPoints;
+import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunction;
+import net.preibisch.mvrecon.fiji.spimdata.pointspreadfunctions.PointSpreadFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.shear.Shear;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ShearGeometry;
 import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
@@ -259,7 +261,7 @@ public class ShearResave
 	}
 
 	/** ascending ids as ids and ranges, e.g. 0-3,8 */
-	private static String runs( final List< Integer > ids )
+	public static String runs( final List< Integer > ids )
 	{
 		final StringBuilder runs = new StringBuilder();
 
@@ -619,13 +621,28 @@ public class ShearResave
 
 		final StitchingResults stitchingResults = withoutSetups( data.getStitchingResults(), newShears.keySet() );
 
+		// the point spread functions of the sheared views are in pixels of their unsheared images
+		PointSpreadFunctions pointSpreadFunctions = data.getPointSpreadFunctions();
+
+		if ( pointSpreadFunctions != null && pointSpreadFunctions.getPointSpreadFunctions().keySet().stream().anyMatch( v -> sheared.contains( new ViewId( v.getTimePointId(), v.getViewSetupId() ) ) ) )
+		{
+			final HashMap< ViewId, PointSpreadFunction > kept = new HashMap<>();
+
+			pointSpreadFunctions.getPointSpreadFunctions().forEach( ( viewId, psf ) -> {
+				if ( !sheared.contains( new ViewId( viewId.getTimePointId(), viewId.getViewSetupId() ) ) )
+					kept.put( viewId, psf );
+			} );
+
+			pointSpreadFunctions = new PointSpreadFunctions( kept );
+		}
+
 		final SpimData2 result = new SpimData2(
 				data.getBasePathURI(),
 				newSeq,
 				new ViewRegistrations( registrations ),
 				interestPoints,
 				boundingBoxes,
-				data.getPointSpreadFunctions(),
+				pointSpreadFunctions,
 				stitchingResults,
 				data.getIntensityAdjustments() );
 

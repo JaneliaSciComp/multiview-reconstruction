@@ -49,6 +49,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +69,7 @@ import bdv.export.ExportMipmapInfo;
 import bdv.export.ProgressWriter;
 import fiji.util.gui.GenericDialogPlus;
 import ij.IJ;
+import ij.Macro;
 import ij.gui.GenericDialog;
 import ij.io.DirectoryChooser;
 import mpicbg.spim.data.generic.base.Entity;
@@ -101,6 +103,7 @@ import net.preibisch.mvrecon.fiji.datasetmanager.grid.RegularTranformHelpers.Reg
 import net.preibisch.mvrecon.fiji.datasetmanager.patterndetector.FilenamePatternDetector;
 import net.preibisch.mvrecon.fiji.datasetmanager.patterndetector.NumericalFilenamePatternDetector;
 import net.preibisch.mvrecon.fiji.plugin.Apply_Transformation;
+import net.preibisch.mvrecon.fiji.plugin.Specify_Shear;
 import net.preibisch.mvrecon.fiji.plugin.resave.Generic_Resave_HDF5;
 import net.preibisch.mvrecon.fiji.plugin.resave.Generic_Resave_HDF5.ParametersResaveHDF5;
 import net.preibisch.mvrecon.fiji.plugin.resave.ParametersResaveN5Api;
@@ -134,6 +137,119 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 			"Re-save as multiresolution N5",
 			"Load raw data directly (no resaving)"};
 	public static final String Z_VARIABLE_CHOICE = "Z-Planes (experimental)";
+
+	/** the calibration (voxel size) of the views: as the files say, one for all views, or one per calibration the files have */
+	public static final String[] calibrationChoices = new String[] {
+			"Use the calibration of the files",
+			"Same calibration for all views",
+			"Define calibration per view" };
+
+	/** stage-scanned (sheared) stacks: none, one shear for all views, or per angle (per view setup with one angle) */
+	public static final String[] shearingChoices = new String[] {
+			"Not sheared",
+			"Same shear for all views",
+			"Define shear per view" };
+
+	/** a calibration as text */
+	private static String calibrationString( final VoxelDimensions calibration )
+	{
+		return calibration.dimension( 0 ) + " x " + calibration.dimension( 1 ) + " x " + calibration.dimension( 2 ) + " " + calibration.unit();
+	}
+
+	/**
+	 * @param state - the views that were detected in the files
+	 * @return the distinct calibrations the files have, as text, each with the images that have it, in the order of
+	 * 		the files (the calibration of the first file is the first)
+	 */
+	public static LinkedHashMap< String, List< FileMapEntry > > calibrationsRead( final FileListViewDetectionState state )
+	{
+		// the images in the order of their files (then series and channel), so that the calibrations have a stable order
+		final ArrayList< FileMapEntry > images = new ArrayList<>( state.getDimensionMap().keySet() );
+
+		images.sort( Comparator.comparing( ( FileMapEntry image ) -> image.file().getAbsolutePath() ).thenComparingInt( FileMapEntry::series ).thenComparingInt( FileMapEntry::channel ) );
+
+		final LinkedHashMap< String, List< FileMapEntry > > calibrations = new LinkedHashMap<>();
+
+		for ( final FileMapEntry image : images )
+			calibrations.computeIfAbsent( calibrationString( state.getDimensionMap().get( image ).getB() ), k -> new ArrayList<>() ).add( image );
+
+		return calibrations;
+	}
+
+	/**
+	 * "Define calibration per view": asks for the voxel size of the views, with one row of fields per distinct
+	 * calibration the files have (not per view: 1000 tiles with one calibration are one row), prefilled with it, and
+	 * sets it for the images that had that calibration.
+	 *
+	 * @param state - the views that were detected in the files; their calibrations are replaced
+	 * @param calibrationsRead - the calibrations the files have ({@link #calibrationsRead})
+	 * @return false if the dialog was cancelled
+	 */
+	public static boolean queryCalibrationPerView( final FileListViewDetectionState state, final LinkedHashMap< String, List< FileMapEntry > > calibrationsRead )
+	{
+		final GenericDialogPlus gd = new GenericDialogPlus( "Calibration of the views" );
+
+		gd.addMessage( "The files have " + calibrationsRead.size() + " calibration" + ( calibrationsRead.size() == 1 ? "" : "s" ) + ". Enter the voxel size for the views of each:", new Font( Font.SANS_SERIF, Font.BOLD, 13 ) );
+
+		final ArrayList< List< FileMapEntry > > groups = new ArrayList<>();
+		String unit = null;
+
+		for ( final Map.Entry< String, List< FileMapEntry > > e : calibrationsRead.entrySet() )
+		{
+			final int i = groups.size() + 1;
+			final List< FileMapEntry > images = e.getValue();
+			final VoxelDimensions read = state.getDimensionMap().get( images.get( 0 ) ).getB();
+
+			// the files of the group, a few of them by name
+			final List< String > names = images.stream().map( image -> image.file().getName() ).distinct().collect( Collectors.toList() );
+
+			gd.addMessage( "Calibration " + i + ", as read: " + e.getKey() + " (" + images.size() + " image" + ( images.size() == 1 ? "" : "s" ) + ": " +
+					names.stream().limit( 3 ).collect( Collectors.joining( ", " ) ) + ( names.size() > 3 ? ", ... " + names.size() + " files" : "" ) + ")", GUIHelper.smallStatusFont );
+			gd.addNumericField( "Voxel_size_X_" + i, read.dimension( 0 ), 6 );
+			gd.addNumericField( "Voxel_size_Y_" + i, read.dimension( 1 ), 6 );
+			gd.addNumericField( "Voxel_size_Z_" + i, read.dimension( 2 ), 6 );
+
+			if ( unit == null )
+				unit = read.unit();
+
+			groups.add( images );
+		}
+
+		gd.addStringField( "Voxel_size_unit (of all views)", unit, 20 );
+
+		if ( groups.size() > 4 )
+			GUIHelper.addScrollBars( gd );
+
+		gd.showDialog();
+
+		if ( gd.wasCanceled() )
+			return false;
+
+		final double[][] entered = new double[ groups.size() ][ 3 ];
+
+		for ( int g = 0; g < groups.size(); ++g )
+			for ( int d = 0; d < 3; ++d )
+				entered[ g ][ d ] = gd.getNextNumber();
+
+		final String calUnit = gd.getNextString();
+
+		for ( int g = 0; g < groups.size(); ++g )
+		{
+			if ( !( entered[ g ][ 0 ] > 0 && entered[ g ][ 1 ] > 0 && entered[ g ][ 2 ] > 0 ) )
+			{
+				IOFunctions.println( "The voxel size of calibration " + ( g + 1 ) + " must be three positive numbers, but is " + Arrays.toString( entered[ g ] ) + "." );
+				return false;
+			}
+
+			for ( final FileMapEntry image : groups.get( g ) )
+			{
+				final Pair< Dimensions, VoxelDimensions > pairOld = state.getDimensionMap().get( image );
+				state.getDimensionMap().put( image, new ValuePair< Dimensions, VoxelDimensions >( pairOld.getA(), new FinalVoxelDimensions( calUnit, entered[ g ] ) ) );
+			}
+		}
+
+		return true;
+	}
 
 	public static boolean windowsHack = true;
 
@@ -880,16 +996,27 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 
 		addMessageAsJLabel(  "<html> <h2> Voxel Size calibration </h2> </html> ", gd );
 		final boolean allVoxelSizesTheSame = FileListViewDetectionState.allVoxelSizesTheSame( state );
-		if(!allVoxelSizesTheSame)
-			addMessageAsJLabel(  "<html> <p style=\"color:orange\">WARNING: Voxel Sizes are not the same for all views, modify them at your own risk! </p> </html> ", gd );
 
 		final VoxelDimensions someCalib = state.getDimensionMap().values().iterator().next().getB();
 
-		gd.addCheckbox( "Modify_voxel_size?", false );
+		// the calibrations as the files have them, each with the images that have it
+		final LinkedHashMap< String, List< FileMapEntry > > calibrationsRead = calibrationsRead( state );
+
+		gd.addChoice( "Dataset_calibration", calibrationChoices, calibrationChoices[ 0 ] );
 		gd.addNumericField( "Voxel_size_X", someCalib.dimension( 0 ), 4 );
 		gd.addNumericField( "Voxel_size_Y", someCalib.dimension( 1 ), 4 );
 		gd.addNumericField( "Voxel_size_Z", someCalib.dimension( 2 ), 4 );
 		gd.addStringField( "Voxel_size_unit", someCalib.unit(), 20 );
+
+		if ( !allVoxelSizesTheSame )
+			addMessageAsJLabel(  "<html> <p style=\"color:orange\">WARNING: the files have " + calibrationsRead.size() + " different calibrations (e.g. " +
+					calibrationsRead.keySet().stream().limit( 2 ).collect( Collectors.joining( " and " ) ) + ").<br />'" + calibrationChoices[ 1 ] + "' overwrites them all with the values above; '" +
+					calibrationChoices[ 2 ] + "' asks for each of them. </p> </html> ", gd );
+
+		// stage-scanned (sheared) stacks: as the calibration, a property of the views that is specified here
+		addMessageAsJLabel(  "<html> <h2> Shearing (stage-scanned stacks) </h2> </html> ", gd );
+		gd.addChoice( "Dataset_shearing", shearingChoices, shearingChoices[ 0 ] );
+		gd.addChoice( "Define_shear_as", Specify_Shear.modes, Specify_Shear.modes[ Specify_Shear.defaultMode ] );
 
 		// try to guess if we need to move to grid
 		// we suggest move if: we have no tile metadata
@@ -982,9 +1109,16 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 		if (zVariables.size() > 0)
 			FileListDatasetDefinitionUtil.groupZPlanes( state, patternDetector, zVariables );
 
-		// query modified calibration
-		final boolean modifyCalibration = gd.getNextBoolean();
-		if (modifyCalibration)
+		// query modified calibration: as the files have it, the same for all views, or per calibration of the files
+		int calibrationChoice = gd.getNextChoiceIndex();
+
+		// (a macro written before this was a choice says "modify_voxel_size?" for the same calibration for all views)
+		final String macroOptions = Macro.getOptions();
+
+		if ( calibrationChoice == 0 && macroOptions != null && macroOptions.toLowerCase().contains( "modify_voxel_size?" ) && !macroOptions.toLowerCase().contains( "dataset_calibration=" ) )
+			calibrationChoice = 1;
+
+		if ( calibrationChoice == 1 )
 		{
 			final double calX = gd.getNextNumber();
 			final double calY = gd.getNextNumber();
@@ -998,6 +1132,15 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 				state.getDimensionMap().put( key, pairNew );
 			}
 		}
+		else if ( calibrationChoice == 2 )
+		{
+			if ( !queryCalibrationPerView( state, calibrationsRead ) )
+				return null;
+		}
+
+		// stage-scanned stacks: whether the views are sheared, and how the shear is entered (asked below, once the views exist)
+		final int shearing = gd.getNextChoiceIndex();
+		final int shearMode = Specify_Shear.defaultMode = gd.getNextChoiceIndex();
 
 		final int gridMoveType = gd.getNextChoiceIndex();
 
@@ -1058,6 +1201,22 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 
 		// we create a virtual SpimData at first
 		SpimData2 data = buildSpimData( state, true );
+
+		// stage-scanned stacks: the shear of the views, for all of them or per angle (per view setup if there is one angle)
+		final Specify_Shear.Specification shear = new Specify_Shear.Specification();
+
+		if ( shearing != 0 )
+		{
+			final List< ViewSetup > setups = data.getSequenceDescription().getViewSetupsOrdered();
+			final int grouping = shearing == 1 ? Specify_Shear.ALL_VIEWS :
+					( data.getSequenceDescription().getAllAnglesOrdered().size() > 1 ? Specify_Shear.PER_ANGLE : Specify_Shear.PER_VIEW_SETUP );
+
+			if ( !Specify_Shear.queryValues( setups, shearMode, grouping, shear.shear, shear.planeSpacing ) )
+				return null;
+
+			if ( shear.shear.isEmpty() )
+				IOFunctions.println( "The shear that was entered is 0: the views are not sheared." );
+		}
 
 		// we move to grid, collect parameters first
 		final List<RegularTranslationParameters> gridParams = new ArrayList<>();
@@ -1170,6 +1329,12 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 		final boolean resaveAsHDF5 = (loadChoice == 2);
 		final boolean resaveAsN5 = (loadChoice == 3);
 
+		if ( resaveAsHDF5 && !shear.shear.isEmpty() )
+		{
+			IOFunctions.println( "Sheared (stage-scanned) views cannot be re-saved as HDF5 (it would save the padded images, not the raw stacks). Choose OME-Zarr or N5, or load the raw data directly." );
+			return null;
+		}
+
 		URI chosenPathXMLURI, chosenPathDataURI;
 
 		chosenPathXMLURI = URITools.toURI( chosenPathXML );
@@ -1241,6 +1406,22 @@ public class FileListDatasetDefinition implements MultiViewDatasetDefinition
 				RegularTranslationParameters gridParamsI = gridParams.get( i++ );
 				RegularTranformHelpers.applyToSpimData( data, tilesGrouped, gridParamsI, true );
 			}
+		}
+
+		// stage-scanned stacks: the views become sheared as they are, no image is rewritten (a resave below writes the
+		// raw stacks with levels that fit). After the tiles are on their grid, whose spacing follows the raw stacks, and
+		// before the angles are rotated, which is done around the centre of the sheared views.
+		if ( !shear.shear.isEmpty() )
+		{
+			final SpimData2 sheared = Specify_Shear.specify( data, new ArrayList<>( data.getSequenceDescription().getViewDescriptions().keySet() ), shear );
+
+			if ( sheared == null )
+			{
+				IOFunctions.println( "Defining the dataset failed: the shear could not be specified (see above)." );
+				return null;
+			}
+
+			data = sheared;
 		}
 
 		boolean applyAxis = false;

@@ -78,14 +78,27 @@ public class SpecifyCalibrationPopup extends JMenuItem implements ExplorerWindow
 
 			final Cal maxCal = Specify_Calibration.mostPresentCal( calibrations );
 
-			if ( !Specify_Calibration.queryNewCal( calibrations, maxCal ) )
+			final boolean[] rebuild = new boolean[ 1 ];
+
+			if ( !Specify_Calibration.queryNewCal( calibrations, maxCal, rebuild ) )
 				return;
 
 			if ( SpimData.class.isInstance( panel.getSpimData() ) )
 			{
 				Specify_Calibration.applyCal( maxCal, (SpimData)panel.getSpimData(), viewIds );
-	
-				if ( showWarning )
+
+				if ( rebuild[ 0 ] )
+				{
+					// the calibration transformations follow the new voxel sizes: the registrations and the display change
+					Specify_Calibration.rebuildCalibrations( (SpimData)panel.getSpimData() );
+
+					panel.updateContent();
+
+					final BasicBDVPopup p = panel.runningBdvPopup();
+					if ( p != null )
+						p.updateBDV();
+				}
+				else if ( showWarning )
 				{
 					JOptionPane.showMessageDialog(
 							null,

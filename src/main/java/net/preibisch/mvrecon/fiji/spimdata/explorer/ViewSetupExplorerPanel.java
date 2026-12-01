@@ -101,6 +101,8 @@ import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.Separator;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.ShowActionHistoryPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SimpleHyperlinkPopup;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SpecifyCalibrationPopup;
+import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.SpecifyShearPopup;
+import mpicbg.spim.data.generic.sequence.BasicImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.explorer.popup.VisualizeDetectionsPopup;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.WrappedImgLoaders;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.filemap2.FileMapImgLoaderLOCI2;
@@ -171,10 +173,14 @@ public class ViewSetupExplorerPanel< AS extends SpimData2 > extends FilteredAndG
 		initComponent();
 		// IOFunctions.println( "PERF: [ViewSetupExplorerPanel] initComponent() took " + (System.currentTimeMillis() - start) + " ms" );
 
+		// (a sheared dataset is judged by the loader below the loader of sheared views, which is a viewer loader
+		// whatever it wraps: BigDataViewer starts by itself for the datasets it started for unsheared)
+		final BasicImgLoader loaderOfImages = WrappedImgLoaders.belowShear( data.getSequenceDescription().getImgLoader() );
+
 		if ( requestStartBDV &&
-				(ViewerImgLoader.class.isInstance( data.getSequenceDescription().getImgLoader() )
-				|| data.getSequenceDescription().getImgLoader().getClass().getSimpleName().equals( "FractalImgLoader" )
-				|| FileMapImgLoaderLOCI2.class.isInstance( data.getSequenceDescription().getImgLoader() ) ) )
+				(ViewerImgLoader.class.isInstance( loaderOfImages )
+				|| loaderOfImages.getClass().getSimpleName().equals( "FractalImgLoader" )
+				|| FileMapImgLoaderLOCI2.class.isInstance( loaderOfImages ) ) )
 		{
 			// Find whichever BDV popup was registered above (eager BDVPopup or LazyBDVPopup
 			// — exclusive based on BDVPopup.useLazyMode set by Data_Explorer's startup dialog).
@@ -717,6 +723,7 @@ public class ViewSetupExplorerPanel< AS extends SpimData2 > extends FilteredAndG
 		popups.add( new LabelPopUp( " Calibration/Transformations" ) );
 		popups.add( new RegistrationExplorerPopup() );
 		popups.add( new SpecifyCalibrationPopup() );
+		popups.add( new SpecifyShearPopup() );
 		popups.add( new ApplyTransformationPopup() );
 		popups.add( new BakeManualTransformationPopup() );
 		popups.add( new RemoveTransformationPopup() );

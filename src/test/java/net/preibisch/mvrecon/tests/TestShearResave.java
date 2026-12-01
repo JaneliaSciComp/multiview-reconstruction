@@ -1312,94 +1312,6 @@ public class TestShearResave
 		assertTrue( params.isEmpty() );
 	}
 
-	/**
-	 * What the dialog does with its downsampling factors once the shear is known (no dialog needed): factors that keep
-	 * the rule for sheared stacks are used as they are, the untouched proposal that breaks it is replaced by the
-	 * proposal for sheared stacks, factors entered by hand that break it are refused
-	 */
-	@Test
-	public void levelsOfTheDialog()
-	{
-		final List< ViewSetup > setups = new ArrayList<>();
-		setups.add( new ViewSetup( 0, "A", new FinalDimensions( 2048, 1024, 2000 ), new FinalVoxelDimensions( "um", 0.0618, 0.1236, 1.0 ), new Tile( 0 ), new Channel( 0 ), new Angle( 0 ), new Illumination( 0 ) ) );
-		setups.add( new ViewSetup( 1, "C", new FinalDimensions( 1024, 2048, 2000 ), new FinalVoxelDimensions( "um", 0.1068947, 0.05344735, 0.5 ), new Tile( 0 ), new Channel( 0 ), new Angle( 1 ), new Illumination( 0 ) ) );
-
-		// what a dialog proposes before it knows about a shear (View_C's proposal: z joins at (16,16,2))
-		final int[][] proposed = ShearPyramid.proposeMipmaps( setups ).get( 1 ).getExportResolutions();
-		assertArrayEquals( new int[] { 16, 16, 2 }, proposed[ 4 ] );
-		final int[][] blockSizes = new int[ proposed.length ][];
-		Arrays.fill( blockSizes, new int[] { 128, 128, 64 } );
-
-		final ParametersResaveN5Api p = new ParametersResaveN5Api();
-		p.resolutions = proposed;
-		p.subdivisions = blockSizes;
-
-		// no shear: nothing to say, nothing changes
-		assertNull( ParametersResaveN5Api.shearedLevels( p, setups, true ) );
-		assertNull( ParametersResaveN5Api.shearedLevels( p, setups, false ) );
-		assertSame( proposed, p.resolutions );
-
-		// View_A becomes sheared: the proposal joins z too early, it is replaced
-		p.shear = Collections.singletonMap( 0, new double[] { 13.52, 0 } );
-		p.planeSpacing = Collections.singletonMap( 0, 0.549 );
-
-		assertNotNull( ShearPyramid.check( proposed, ShearResave.shearedSetups( setups, p.shear, p.planeSpacing ) ) );
-
-		String message = ParametersResaveN5Api.shearedLevels( p, setups, true );
-		assertNotNull( message );
-		assertFalse( message.startsWith( "ERROR" ), message );
-		assertTrue( message.contains( bdv.export.ProposeMipmaps.getArrayString( proposed ) ) && message.contains( bdv.export.ProposeMipmaps.getArrayString( p.resolutions ) ), message );
-
-		final List< ViewSetup > sheared = ShearResave.shearedSetups( setups, p.shear, p.planeSpacing );
-		assertTrue( Arrays.deepEquals( ShearPyramid.proposeMipmaps( sheared ).get( 0 ).getExportResolutions(), p.resolutions ) );
-		assertFalse( Arrays.deepEquals( proposed, p.resolutions ) );
-		assertNull( ShearPyramid.check( p.resolutions, sheared ) );
-
-		// one block size per level, the one of the first level
-		assertEquals( p.resolutions.length, p.subdivisions.length );
-		for ( final int[] blockSize : p.subdivisions )
-			assertArrayEquals( new int[] { 128, 128, 64 }, blockSize );
-
-		// the view setups of the dataset are not touched by any of this
-		assertNull( Shear.of( setups.get( 0 ) ) );
-		assertArrayEquals( new long[] { 2048, 1024, 2000 }, setups.get( 0 ).getSize().dimensionsAsLongArray() );
-
-		// the same factors entered by hand: refused, and left as they are
-		p.resolutions = proposed;
-		p.subdivisions = blockSizes;
-
-		message = ParametersResaveN5Api.shearedLevels( p, setups, false );
-		assertNotNull( message );
-		assertTrue( message.startsWith( "ERROR: The resolution level" ) && message.contains( "view setup 0" ), message );
-		assertSame( proposed, p.resolutions );
-
-		// entered factors that keep the rule are used as they are
-		final int[][] valid = new int[][] { { 1, 1, 1 }, { 4, 4, 1 }, { 32, 32, 2 } };
-		p.resolutions = valid;
-		p.subdivisions = new int[][] { { 64, 64, 64 }, { 64, 64, 64 }, { 32, 32, 32 } };
-
-		assertNull( ParametersResaveN5Api.shearedLevels( p, setups, false ) );
-		assertSame( valid, p.resolutions );
-		assertEquals( 32, p.subdivisions[ 2 ][ 0 ] );
-
-		// an untouched proposal is replaced by the proposal for sheared stacks even if it keeps the rule: the dialog and
-		// a resave without one give the same levels (here View_A's own proposal, made with the stage step as z voxel size)
-		final int[][] proposedA = ShearPyramid.proposeMipmaps( setups ).get( 0 ).getExportResolutions();
-		assertNull( ShearPyramid.check( proposedA, sheared ) );
-		p.resolutions = proposedA;
-		p.subdivisions = blockSizes;
-
-		message = ParametersResaveN5Api.shearedLevels( p, setups, true );
-		assertNotNull( message );
-		assertFalse( message.startsWith( "ERROR" ), message );
-		assertTrue( Arrays.deepEquals( ShearPyramid.proposeMipmaps( sheared ).get( 0 ).getExportResolutions(), p.resolutions ) );
-
-		// and nothing is replaced if it is that proposal already (a dataset whose views are sheared already)
-		final int[][] proposedSheared = p.resolutions;
-		assertNull( ParametersResaveN5Api.shearedLevels( p, setups, true ) );
-		assertSame( proposedSheared, p.resolutions );
-	}
-
 	/** runs the dialogs of the resave by a macro, as a plugin thread */
 	static ParametersResaveN5Api dialogByMacro( final String options, final URI xml, final URI n5, final Collection< ViewSetup > setups ) throws Exception
 	{
@@ -1432,9 +1344,9 @@ public class TestShearResave
 	}
 
 	/**
-	 * ImageJ's dialogs, run by macros (skipped without a display): no shear unless the macro says so; the shear in
-	 * pixels per plane for all views; stage step and angle per angle (the two sheared Shroff views and the unsheared
-	 * one); the downsampling factors; and the key that allows dropping existing content
+	 * The dialog of the resave, run by macros (skipped without a display). It does not ask for a shear (the shear is
+	 * specified before the resave, "Specify Shear"): for views that are not sheared it proposes what it always
+	 * proposed, for views that are sheared the levels that fit their shear, and it checks levels that are entered
 	 */
 	@Test
 	public void dialogByMacro() throws Exception
@@ -1453,16 +1365,12 @@ public class TestShearResave
 		final URI xml = tempDir.resolve( "dataset.xml" ).toUri();
 		final URI n5 = tempDir.resolve( "dataset.n5" ).toUri();
 
-		final boolean perAngle = ParametersResaveN5Api.defaultShearPerAngle;
-		final double shearX = ParametersResaveN5Api.defaultShearX, shearY = ParametersResaveN5Api.defaultShearY, spacing = ParametersResaveN5Api.defaultPlaneSpacing;
-		final double step = ParametersResaveN5Api.defaultStageStep, angle = ParametersResaveN5Api.defaultScanAngle;
-		final int axis = ParametersResaveN5Api.defaultShearAxis;
 		final int threads = ParametersResaveN5Api.defaultNumThreads;
 		final boolean preload = ParametersResaveN5Api.defaultPreloadComputeBlocks;
 
 		try
 		{
-			// a macro that says nothing about a shear: none, and the factors that were always proposed
+			// views that are not sheared: the factors that were always proposed, and no shear whatever a macro says
 			ParametersResaveN5Api p = dialogByMacro( "number_of_threads=2", xml, n5, setups );
 			assertNotNull( p );
 			assertNull( p.shear );
@@ -1475,175 +1383,47 @@ public class TestShearResave
 			// (without a shear z joins before the x factor 32)
 			assertTrue( Arrays.stream( p.resolutions ).filter( f -> f[ 2 ] > 1 ).findFirst().get()[ 0 ] < 32 );
 
-			// the shear in pixels per plane, for all views
 			p = dialogByMacro( "sheared_stacks=[Shear in pixels per plane ...] shear_x=13.52 shear_y=-0.25 plane_spacing=0.549", xml, n5, setups );
 			assertNotNull( p );
-			assertEquals( new HashSet<>( Arrays.asList( 0, 1, 2 ) ), p.shear.keySet() );
-			for ( int s = 0; s < 3; ++s )
-			{
-				assertArrayEquals( new double[] { 13.52, -0.25 }, p.shear.get( s ), 0 );
-				assertEquals( 0.549, p.planeSpacing.get( s ), 0 );
-			}
+			assertNull( p.shear );
+			assertTrue( Arrays.deepEquals( bdv.export.ProposeMipmaps.proposeMipmaps( setups.get( 0 ) ).getExportResolutions(), p.resolutions ) );
 
-			// the proposal of the dialog, made before the shear was known, was replaced: no level breaks the rule
-			final List< ViewSetup > sheared = ShearResave.shearedSetups( setups, p.shear, p.planeSpacing );
+			// views that are sheared (View_A and View_B, as "Specify Shear" makes them): the levels that fit their shear
+			final HashMap< Integer, double[] > shear = new HashMap<>();
+			shear.put( 1, new double[] { 13.52, 0 } );
+			shear.put( 2, new double[] { 6.23, 0 } );
+			final HashMap< Integer, Double > spacing = new HashMap<>();
+			spacing.put( 1, 0.549 );
+			spacing.put( 2, 0.836 );
+
+			final List< ViewSetup > sheared = ShearResave.shearedSetups( setups, shear, spacing );
+
+			p = dialogByMacro( "number_of_threads=2", xml, n5, sheared );
+			assertNotNull( p );
+			assertNull( p.shear );
 			assertNull( ShearPyramid.check( p.resolutions, sheared ) );
 			assertTrue( Arrays.deepEquals( ShearPyramid.proposeMipmaps( sheared ).get( 0 ).getExportResolutions(), p.resolutions ) );
 			assertEquals( p.resolutions.length, p.subdivisions.length );
-			assertArrayEquals( new int[] { ParametersResaveN5Api.defaultBlockSizeXY, ParametersResaveN5Api.defaultBlockSizeXY, ParametersResaveN5Api.defaultBlockSize }, p.subdivisions[ p.subdivisions.length - 1 ] );
 			assertTrue( Arrays.deepEquals( p.resolutions, p.proposedMipmaps.get( 2 ).getExportResolutions() ) );
 
-			// without a plane spacing the z voxel size is kept
-			p = dialogByMacro( "sheared_stacks=[Shear in pixels per plane ...] shear_x=2 shear_y=0 plane_spacing=0", xml, n5, setups );
-			assertEquals( 3, p.shear.size() );
-			assertTrue( p.planeSpacing.isEmpty() );
+			// (z joins once the x factor is at least 2 x 13.52)
+			assertTrue( Arrays.stream( p.resolutions ).filter( f -> f[ 2 ] > 1 ).findFirst().get()[ 0 ] >= 32 );
 
-			// a shear of 0: not sheared
-			p = dialogByMacro( "sheared_stacks=[Shear in pixels per plane ...] shear_x=0 shear_y=0 plane_spacing=0", xml, n5, setups );
+			// factors that are entered: used if they keep the rule for the sheared views, refused if they break it
+			p = dialogByMacro( "downsampling_factors=[{ {1,1,1}, {2,2,1}, {4,4,1} }] block_size=[{ {128,128,64}, {128,128,64}, {128,128,64} }]", xml, n5, sheared );
 			assertNotNull( p );
-			assertTrue( p.shear.isEmpty() );
+			assertTrue( Arrays.deepEquals( new int[][] { { 1, 1, 1 }, { 2, 2, 1 }, { 4, 4, 1 } }, p.resolutions ) );
 
-			// stage step and angle, per angle: View_A (56.7 degrees), View_B (33.3 degrees), View_C not sheared
-			p = dialogByMacro(
-					"sheared_stacks=[Stage step and angle ...] enter_shear_per_angle " +
-					"stage_step_angle_c=0 scan_angle_angle_c=0 shear_along_angle_c=x " +
-					"stage_step_angle_a=1 scan_angle_angle_a=56.7 shear_along_angle_a=x " +
-					"stage_step_angle_b=1 scan_angle_angle_b=33.3 shear_along_angle_b=x", xml, n5, setups );
+			assertNull( dialogByMacro( "downsampling_factors=[{ {1,1,1}, {2,2,2} }] block_size=[{ {128,128,64}, {128,128,64} }]", xml, n5, sheared ) );
 
-			assertNotNull( p );
-			assertEquals( new HashSet<>( Arrays.asList( 1, 2 ) ), p.shear.keySet() );
-			assertEquals( 13.52, p.shear.get( 1 )[ 0 ], 0.01 );
-			assertEquals( 6.23, p.shear.get( 2 )[ 0 ], 0.01 );
-			assertEquals( 0, p.shear.get( 1 )[ 1 ], 0 );
-			assertEquals( 0.549, p.planeSpacing.get( 1 ), 0.0005 );
-			assertEquals( 0.836, p.planeSpacing.get( 2 ), 0.0005 );
-			assertEquals( new HashSet<>( Arrays.asList( 1, 2 ) ), p.planeSpacing.keySet() );
-
-			// one schedule for all three, z joins with View_A's rule
-			final List< ViewSetup > shroff = ShearResave.shearedSetups( setups, p.shear, p.planeSpacing );
-			assertNull( ShearPyramid.check( p.resolutions, shroff ) );
-			final int[] firstZ = Arrays.stream( p.resolutions ).filter( f -> f[ 2 ] > 1 ).findFirst().get();
-			assertTrue( firstZ[ 0 ] >= 32, bdv.export.ProposeMipmaps.getArrayString( p.resolutions ) );
-
-			// factors entered by hand that keep the rule are used as they are ...
-			p = dialogByMacro( "downsampling_factors=[{ {1,1,1}, {2,2,1}, {32,32,2} }] block_size=[{ {64,64,32}, {64,64,32}, {32,32,32} }] sheared_stacks=[Shear in pixels per plane ...] shear_x=13.52 shear_y=0 plane_spacing=0", xml, n5, setups );
-			assertNotNull( p );
-			assertTrue( Arrays.deepEquals( new int[][] { { 1, 1, 1 }, { 2, 2, 1 }, { 32, 32, 2 } }, p.resolutions ) );
-			assertTrue( Arrays.deepEquals( new int[][] { { 64, 64, 32 }, { 64, 64, 32 }, { 32, 32, 32 } }, p.subdivisions ) );
-
-			// ... and refused if they break it
-			assertNull( dialogByMacro( "downsampling_factors=[{ {1,1,1}, {2,2,2} }] block_size=[{ {64,64,32}, {64,64,32} }] sheared_stacks=[Shear in pixels per plane ...] shear_x=13.52 shear_y=0 plane_spacing=0", xml, n5, setups ) );
-
-			// without a shear the same factors are fine, as always
-			p = dialogByMacro( "downsampling_factors=[{ {1,1,1}, {2,2,2} }] block_size=[{ {64,64,32}, {64,64,32} }]", xml, n5, setups );
+			// the same factors are fine for the views that are not sheared
+			p = dialogByMacro( "downsampling_factors=[{ {1,1,1}, {2,2,2} }] block_size=[{ {128,128,64}, {128,128,64} }]", xml, n5, setups );
 			assertNotNull( p );
 			assertTrue( Arrays.deepEquals( new int[][] { { 1, 1, 1 }, { 2, 2, 2 } }, p.resolutions ) );
-			assertNull( p.shear );
 		}
 		finally
 		{
-			ParametersResaveN5Api.defaultShearPerAngle = perAngle;
-			ParametersResaveN5Api.defaultShearX = shearX;
-			ParametersResaveN5Api.defaultShearY = shearY;
-			ParametersResaveN5Api.defaultPlaneSpacing = spacing;
-			ParametersResaveN5Api.defaultStageStep = step;
-			ParametersResaveN5Api.defaultScanAngle = angle;
-			ParametersResaveN5Api.defaultShearAxis = axis;
 			ParametersResaveN5Api.defaultNumThreads = threads;
-			ParametersResaveN5Api.defaultPreloadComputeBlocks = preload;
-		}
-	}
-
-	/**
-	 * The whole dialog path by a macro (skipped without a display): parameters from the dialog and the resave, which
-	 * asks before it drops existing content; in a macro that is the key {@code drop_existing_content}
-	 */
-	@Test
-	public void resaveByMacro() throws Exception
-	{
-		assumeFalse( GraphicsEnvironment.isHeadless() );
-
-		final long[][] sizes = new long[][] { { 48, 40, 10 }, { 48, 40, 10 } };
-		final double[][] voxels = new double[][] { { 0.2, 0.2, 0.5 }, { 0.2, 0.2, 0.5 } };
-
-		final SpimData2 input = rawDataset( tempDir.resolve( "in" ), sizes, voxels, new int[] { 0, 0 }, new int[] { 0 }, HASH );
-		addInterestPoints( input, new ViewId( 0, 0 ), "beads", 10 );
-
-		final Collection< ViewSetup > setups = new ArrayList<>( input.getSequenceDescription().getViewSetupsOrdered() );
-
-		final double shearX = ParametersResaveN5Api.defaultShearX, shearY = ParametersResaveN5Api.defaultShearY, spacing = ParametersResaveN5Api.defaultPlaneSpacing;
-		final boolean preload = ParametersResaveN5Api.defaultPreloadComputeBlocks;
-
-		try
-		{
-			for ( final boolean drop : new boolean[] { false, true } )
-			{
-				final URI xml = tempDir.resolve( "out" ).resolve( "macro" + drop + ".xml" ).toUri();
-				final URI n5 = tempDir.resolve( "out" ).resolve( "macro" + drop + ".n5" ).toUri();
-
-				final String options = "sheared_stacks=[Shear in pixels per plane ...] shear_x=-2 shear_y=0 plane_spacing=0.4 compute_block_size_factor_x=1 compute_block_size_factor_y=1" + ( drop ? " drop_existing_content" : "" );
-
-				final SpimData2[] result = new SpimData2[ 1 ];
-				final Throwable[] error = new Throwable[ 1 ];
-
-				final Thread thread = new Thread( () -> {
-					try
-					{
-						Macro.setOptions( options );
-
-						final ParametersResaveN5Api p = ParametersResaveN5Api.getParamtersIJ( xml, n5, setups, StorageFormat.N5, false );
-						assertNotNull( p );
-						assertFalse( p.dropExistingContent );
-
-						result[ 0 ] = Resave_N5Api.resaveN5( input, allViews( input ), p, true, null );
-
-						assertEquals( drop, p.dropExistingContent );
-					}
-					catch ( final Throwable t )
-					{
-						error[ 0 ] = t;
-					}
-					finally
-					{
-						Macro.setOptions( null );
-					}
-				}, "Run$_resave" );
-
-				thread.start();
-				thread.join();
-
-				if ( error[ 0 ] != null )
-					throw new RuntimeException( error[ 0 ] );
-
-				if ( !drop )
-				{
-					// the macro does not agree to dropping the interest points: nothing is written
-					assertNull( result[ 0 ] );
-					assertFalse( new File( n5 ).exists() );
-					continue;
-				}
-
-				assertNotNull( result[ 0 ] );
-
-				final int[][] factors = N5ApiTools.mipMapInfoToDownsamplings( ShearPyramid.proposeMipmaps( setups ) );
-
-				for ( int s = 0; s < 2; ++s )
-					assertShearedSetup( result[ 0 ], s, new double[] { -2, 0 }, sizes[ s ], new double[] { 0.2, 0.2, 0.4 }, new double[] { 1, 1, 0.5 / 0.2 * ( 0.4 / 0.5 ) }, factors, new int[] { 0 }, HASH );
-
-				assertTrue( result[ 0 ].getViewInterestPoints().getViewInterestPoints().get( new ViewId( 0, 0 ) ) == null );
-				assertEquals( 1, input.getViewInterestPoints().getViewInterestPointLists( new ViewId( 0, 0 ) ).getHashMap().size() );
-
-				final ActionRecord record = result[ 0 ].getActionHistory().getRecords().get( result[ 0 ].getActionHistory().size() - 1 );
-				assertEquals( "0-1=-2.0", record.getParams().get( "shearX" ) );
-				assertEquals( "0-1=0.4", record.getParams().get( "planeSpacing" ) );
-				assertEquals( "true", record.getParams().get( "dropExistingContent" ) );
-			}
-		}
-		finally
-		{
-			ParametersResaveN5Api.defaultShearX = shearX;
-			ParametersResaveN5Api.defaultShearY = shearY;
-			ParametersResaveN5Api.defaultPlaneSpacing = spacing;
 			ParametersResaveN5Api.defaultPreloadComputeBlocks = preload;
 		}
 	}

@@ -32,6 +32,9 @@ import java.util.Collection;
 import java.util.List;
 
 import mpicbg.spim.data.SpimData;
+import mpicbg.spim.data.registration.ViewRegistration;
+import mpicbg.spim.data.registration.ViewTransform;
+import mpicbg.spim.data.sequence.SequenceDescription;
 import mpicbg.spim.data.generic.AbstractSpimData;
 import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
 import mpicbg.spim.data.generic.sequence.BasicViewDescription;
@@ -44,11 +47,13 @@ import mpicbg.spim.data.sequence.ViewSetup;
 import mpicbg.spim.data.sequence.VoxelDimensions;
 import net.imglib2.util.Util;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.fiji.datasetmanager.DatasetCreationUtils;
 import net.preibisch.mvrecon.fiji.plugin.queryXML.LoadParseQueryXML;
 import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.ViewSetupUtils;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
+import net.preibisch.mvrecon.fiji.spimdata.shear.ViewCalibration;
 
 public class Specify_Calibration implements PlugIn
 {
@@ -68,16 +73,39 @@ public class Specify_Calibration implements PlugIn
 
 		final Cal maxCal = mostPresentCal( calibrations );
 
-		if ( !queryNewCal( calibrations, maxCal ) )
+		final boolean[] rebuild = new boolean[ 1 ];
+
+		if ( !queryNewCal( calibrations, maxCal, rebuild ) )
 			return;
 
 		applyCal( maxCal, data, viewIds );
+
+		if ( rebuild[ 0 ] )
+			rebuildCalibrations( data );
 
 		// save the xml
 		new XmlIoSpimData2().saveWithFilename( data, result.getXMLFileName() );
 	}
 
+	/** the dialog's default for rebuilding the calibration transformations ({@link #rebuildCalibrations(SpimData)}) */
+	public static boolean defaultRebuildCalibrations = true;
+
 	public static boolean queryNewCal( final ArrayList< Cal > calibrations, final Cal maxCal )
+	{
+		return queryNewCal( calibrations, maxCal, null );
+	}
+
+	/**
+	 * Asks for the new calibration (voxel size) of view setups.
+	 *
+	 * @param calibrations - the calibrations the view setups have ({@link #findCalibrations})
+	 * @param maxCal - the calibration that is proposed; it holds the values that were entered afterwards
+	 * @param rebuild - null, or an array whose first entry is set to whether the calibration transformations of the
+	 * 		views are to be rebuilt from the new voxel sizes ({@link #rebuildCalibrations(SpimData)}); the dialog then
+	 * 		has a checkbox for it (a macro that does not name it leaves the transformations alone, as it always was)
+	 * @return false if the dialog was cancelled
+	 */
+	public static boolean queryNewCal( final ArrayList< Cal > calibrations, final Cal maxCal, final boolean[] rebuild )
 	{
 		final GenericDialog gd = new GenericDialog( "Define new calibration" );
 		
@@ -98,10 +126,23 @@ public class Specify_Calibration implements PlugIn
 						   "for all view setups if defined here.",
 						   GUIHelper.mediumstatusfont, GUIHelper.warning );
 
-		gd.addMessage( "Note: These values will be applied to selected view\n" +
-					   "setups, existing registration are not affected and\n" +
-					   "will need to be recomputed if necessary.",
-					   GUIHelper.mediumstatusfont );
+		if ( rebuild == null )
+		{
+			gd.addMessage( "Note: These values will be applied to selected view\n" +
+						   "setups, existing registration are not affected and\n" +
+						   "will need to be recomputed if necessary.",
+						   GUIHelper.mediumstatusfont );
+		}
+		else
+		{
+			gd.addCheckbox( "Rebuild_the_calibration_transformations", defaultRebuildCalibrations );
+			gd.addMessage( "The values are applied to the selected view setups.\n" +
+						   "Checked: the calibration transformation of every view\n" +
+						   "(its scaling to isotropic resolution) is rebuilt from the\n" +
+						   "voxel sizes; all other transformations are kept as they\n" +
+						   "are. Unchecked: no transformation is changed.",
+						   GUIHelper.mediumstatusfont );
+		}
 
 		gd.showDialog();
 		
@@ -113,7 +154,73 @@ public class Specify_Calibration implements PlugIn
 		maxCal.getCal()[ 2 ] = gd.getNextNumber();
 		maxCal.setUnit( gd.getNextString() );
 
+		if ( rebuild != null )
+			rebuild[ 0 ] = defaultRebuildCalibrations = gd.getNextBoolean();
+
 		return true;
+	}
+
+	/**
+	 * Rebuilds the calibration transformation of the views of a dataset from the voxel sizes of their view setups, as
+	 * the dataset definition makes it: the scaling to isotropic resolution, voxel size / smallest voxel size of the
+	 * dataset, for a sheared (stage-scanned) view with its leftover shear ({@link ViewCalibration}). The calibration is
+	 * the oldest transformation of a view; all other transformations are kept as they are. Since the scaling is
+	 * relative to the smallest voxel size of the dataset, a new voxel size of some views can change the calibration of
+	 * all, so all views of the dataset are looked at; those whose calibration is what it should be are not touched.
+	 * Later transformations were made in the old calibrated coordinates and are not converted.
+	 *
+	 * @param spimData - the dataset
+	 * @return the number of views whose calibration was replaced. Views whose view setup has no voxel size, or whose
+	 * 		oldest transformation is not a calibration (not named {@value ViewCalibration#NAME} and no plain scaling),
+	 * 		are left alone; the log says how many.
+	 */
+	public static int rebuildCalibrations( final SpimData spimData )
+	{
+		final SequenceDescription sequenceDescription = spimData.getSequenceDescription();
+		final double minResolution = DatasetCreationUtils.minResolution( sequenceDescription, sequenceDescription.getViewDescriptions().keySet() );
+
+		if ( Double.isNaN( minResolution ) || !( minResolution > 0 ) )
+		{
+			IOFunctions.println( "The calibration transformations were not rebuilt: the smallest voxel size of the dataset cannot be determined." );
+			return 0;
+		}
+
+		int replaced = 0, noCalibration = 0, noVoxelSize = 0;
+
+		for ( final ViewRegistration registration : spimData.getViewRegistrations().getViewRegistrations().values() )
+		{
+			final ViewSetup setup = sequenceDescription.getViewSetups().get( registration.getViewSetupId() );
+
+			if ( setup == null || !setup.hasVoxelSize() )
+			{
+				++noVoxelSize;
+				continue;
+			}
+
+			final List< ViewTransform > list = registration.getTransformList();
+			final int oldest = list.size() - 1;
+
+			if ( oldest < 0 || !( ViewCalibration.NAME.equalsIgnoreCase( list.get( oldest ).getName() ) || ViewCalibration.isScaling( list.get( oldest ).asAffine3D() ) ) )
+			{
+				++noCalibration;
+				continue;
+			}
+
+			final ViewTransform calibration = ViewCalibration.transform( setup, setup.getVoxelSize(), minResolution );
+
+			if ( java.util.Arrays.equals( calibration.asAffine3D().getRowPackedCopy(), list.get( oldest ).asAffine3D().getRowPackedCopy() ) )
+				continue;
+
+			list.set( oldest, calibration );
+			registration.updateModel();
+			++replaced;
+		}
+
+		IOFunctions.println( "Rebuilt the calibration transformation of " + replaced + " view(s) from the voxel sizes (smallest voxel size of the dataset: " + minResolution + ")." +
+				( noCalibration > 0 ? " " + noCalibration + " view(s) have no calibration as their oldest transformation and were left alone." : "" ) +
+				( noVoxelSize > 0 ? " " + noVoxelSize + " view(s) have no voxel size and were left alone." : "" ) );
+
+		return replaced;
 	}
 
 	// TODO: this should not be necessary, could be AbstractSpimData

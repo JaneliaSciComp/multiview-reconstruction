@@ -22,7 +22,6 @@
  */
 package net.preibisch.mvrecon.fiji.plugin;
 
-import java.awt.Color;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -62,9 +61,6 @@ public class Validate_Shear implements PlugIn
 	public static int defaultAction = CHECK;
 	public static double defaultMaxLeftover = ShearValidation.defaultMaxLeftover;
 	public static double defaultMaxLeftoverForPoints = ShearValidation.defaultMaxLeftoverForPoints;
-	public static double defaultNewShearX = 0.0;
-	public static double defaultNewShearY = 0.0;
-	public static boolean defaultNewShearIsTrue = false;
 
 	@Override
 	public void run( final String arg0 )
@@ -105,17 +101,16 @@ public class Validate_Shear implements PlugIn
 
 		gd.addMessage( sheared.size() + " sheared view setup(s) selected. The check logs the leftover shear that the current registration of every view implies.", GUIHelper.smallStatusFont );
 		gd.addNumericField( "Warn_above (leftover shear in px per plane)", defaultMaxLeftover, 2 );
-		gd.addChoice( "Action", actions, actions[ defaultAction ] );
+		// (another shear is given with "Specify Shear", which re-rounds view setups that are sheared already)
+		final String[] dialogActions = java.util.Arrays.copyOf( actions, SET_SHEAR );
+
+		gd.addChoice( "Action", dialogActions, dialogActions[ Math.min( defaultAction, dialogActions.length - 1 ) ] );
 		gd.addMessage(
 				"A re-round changes the whole-pixel shift per plane of the image loader; no image data is rewritten. It converts the\n" +
-				"size, the calibration (every view keeps its place) and the stored interest points of the view setups; PSFs are dropped.",
+				"size, the calibration (every view keeps its place) and the stored interest points of the view setups; PSFs are dropped.\n" +
+				"To give views another shear (e.g. one that was entered with the wrong sign), use 'Specify Shear'.",
 				GUIHelper.smallStatusFont );
 		gd.addNumericField( "Drop_interest_points_above (px per plane the old pixel grid was off by; they are detected again)", defaultMaxLeftoverForPoints, 2 );
-		gd.addMessage( "Only for '" + actions[ SET_SHEAR ] + "':", GUIHelper.smallStatusFont );
-		gd.addNumericField( "New_shear_x (raw px per plane)", defaultNewShearX, 4 );
-		gd.addNumericField( "New_shear_y (raw px per plane)", defaultNewShearY, 4 );
-		gd.addCheckbox( "New_shear_corrects_the_calibration (the shear was entered wrongly, e.g. its sign: the views change their geometry)", defaultNewShearIsTrue );
-		gd.addMessage( "Unchecked, the views keep their place and only the pixel grid moves, as for the re-round to the true shear.", GUIHelper.smallStatusFont, Color.DARK_GRAY );
 
 		gd.showDialog();
 
@@ -125,11 +120,8 @@ public class Validate_Shear implements PlugIn
 		final double maxLeftover = defaultMaxLeftover = gd.getNextNumber();
 		final int action = defaultAction = gd.getNextChoiceIndex();
 		final double maxLeftoverForPoints = defaultMaxLeftoverForPoints = gd.getNextNumber();
-		final double newShearX = defaultNewShearX = gd.getNextNumber();
-		final double newShearY = defaultNewShearY = gd.getNextNumber();
-		final boolean newShearIsTrue = defaultNewShearIsTrue = gd.getNextBoolean();
 
-		return validate( data, viewIds, action, maxLeftover, maxLeftoverForPoints, new double[] { newShearX, newShearY }, newShearIsTrue );
+		return validate( data, viewIds, action, maxLeftover, maxLeftoverForPoints, null, false );
 	}
 
 	/**

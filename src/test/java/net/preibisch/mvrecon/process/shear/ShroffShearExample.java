@@ -110,6 +110,7 @@ import net.preibisch.mvrecon.fiji.datasetmanager.DatasetCreationUtils;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
 import net.preibisch.mvrecon.fiji.plugin.interestpointdetection.DifferenceOfGUI;
 import net.preibisch.mvrecon.fiji.plugin.interestpointdetection.StoredDetectionParameters;
+import net.preibisch.mvrecon.fiji.plugin.Specify_Shear;
 import net.preibisch.mvrecon.fiji.plugin.resave.ParametersResaveN5Api;
 import net.preibisch.mvrecon.fiji.plugin.resave.Resave_N5Api;
 import net.preibisch.mvrecon.fiji.plugin.resave.ShearResave;
@@ -442,31 +443,43 @@ public class ShroffShearExample
 
 		if ( dialog )
 		{
-			// the two checkboxes are on in the dialog; a macro has to name a checkbox for it to be on.
-			// The shear in pixels per plane and the plane spacing, per angle; a shear of 0 leaves a view unsheared.
-			final StringBuilder macro = new StringBuilder( "enable_sharding preload_compute_blocks_into_memory sheared_stacks=[Shear in pixels per plane ...] enter_shear_per_angle" );
+			// The GUI's way since 2026-11-19: "Specify Shear" on the dataset as it is (the raw TIFFs), then a resave that
+			// asks for no shear. Both run by macros. The shear in pixels per plane and the plane spacing, per angle; a
+			// shear of 0 leaves a view unsheared.
+			final StringBuilder shearMacro = new StringBuilder( "define_shear_as=[" + Specify_Shear.modes[ 0 ] + "] enter_shear_per_angle" );
 
 			for ( int v = 0; v < VIEW.length; ++v )
 			{
 				final String a = VIEW[ v ].toLowerCase();
-				macro.append( " shear_x_angle_" + a + "=" + SHEAR_X[ v ] + " shear_y_angle_" + a + "=0 plane_spacing_angle_" + a + "=" + ( SHEAR_X[ v ] == 0 ? 0 : PLANE_SPACING[ v ] ) );
+				shearMacro.append( " shear_x_angle_" + a + "=" + SHEAR_X[ v ] + " shear_y_angle_" + a + "=0 plane_spacing_angle_" + a + "=" + ( SHEAR_X[ v ] == 0 ? 0 : PLANE_SPACING[ v ] ) );
 			}
 
-			log( "the dialogs of the resave are run by the macro: " + macro );
+			// (the two checkboxes are on in the dialog; a macro has to name a checkbox for it to be on)
+			final String resaveMacro = "enable_sharding preload_compute_blocks_into_memory";
+
+			log( "the dialogs of 'Specify Shear' are run by the macro: " + shearMacro );
+			log( "the dialog of the resave is run by the macro: " + resaveMacro );
 
 			// ImageJ hands macro options to plugin threads only
 			final Thread thread = new Thread( () -> {
 				try
 				{
-					Macro.setOptions( macro.toString() );
+					Macro.setOptions( shearMacro.toString() );
 
-					params[ 0 ] = ParametersResaveN5Api.getParamtersIJ( xmlFile.toURI(), container.toURI(), raw.getSequenceDescription().getViewSetupsOrdered(), format, false );
+					final SpimData2 sheared = Specify_Shear.specify( raw, views );
+
+					if ( sheared == null )
+						throw new RuntimeException( "'Specify Shear' did not specify the shear (see the log above)" );
+
+					Macro.setOptions( resaveMacro );
+
+					params[ 0 ] = ParametersResaveN5Api.getParamtersIJ( xmlFile.toURI(), container.toURI(), sheared.getSequenceDescription().getViewSetupsOrdered(), format, false );
 
 					if ( params[ 0 ] != null )
 					{
 						describe( params[ 0 ] );
 						time[ 0 ] = System.currentTimeMillis();
-						result[ 0 ] = Resave_N5Api.resaveN5( raw, views, params[ 0 ], true, null );
+						result[ 0 ] = Resave_N5Api.resaveN5( sheared, views, params[ 0 ], true, null );
 						time[ 0 ] = System.currentTimeMillis() - time[ 0 ];
 					}
 				}
