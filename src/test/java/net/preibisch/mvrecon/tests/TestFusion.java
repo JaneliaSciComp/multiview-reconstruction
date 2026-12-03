@@ -23,6 +23,7 @@
 package net.preibisch.mvrecon.tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,9 +42,16 @@ import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.blocks.BlockAlgoUtils;
 import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.cache.img.CachedCellImg;
+import net.imglib2.converter.Converter;
+import net.imglib2.converter.RealUnsignedByteConverter;
+import net.imglib2.converter.RealUnsignedShortConverter;
 import net.imglib2.img.display.imagej.ImageJFunctions;
 import net.imglib2.realtransform.AffineTransform3D;
+import net.imglib2.type.NativeType;
+import net.imglib2.type.numeric.RealType;
+import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.type.numeric.integer.UnsignedShortType;
+import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Pair;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
@@ -165,6 +173,81 @@ public class TestFusion
 		}
 
 		System.out.println( "✓ Fusion outside of all views gives an empty image for all fusion types" );
+	}
+
+	/**
+	 * 8 and 16 bit output is the range [min, max] of the fused intensities scaled to the range of the type, as
+	 * RealUnsignedByteConverter and RealUnsignedShortConverter define it. The minimum was not subtracted (the
+	 * offset lacked the scale), so with a minimum other than 0 every value was too high by min * 65535 / (max - min).
+	 */
+	@Test
+	public void testIntensityRange()
+	{
+		final Interval block = FinalInterval.createMinSize( 30, 30, 30, 40, 40, 40 );
+		final int n = 40 * 40 * 40;
+
+		final float[] fused = new float[ n ];
+		fuse( null, new FloatType() ).copy( block, fused );
+
+		float lowest = Float.MAX_VALUE, highest = -Float.MAX_VALUE;
+		for ( final float f : fused )
+		{
+			lowest = Math.min( lowest, f );
+			highest = Math.max( highest, f );
+		}
+
+		System.out.println( "Fused intensities of the block: " + lowest + " ... " + highest );
+
+		// ranges that start at 0, inside and above the intensities of the block, and that end inside of them
+		for ( final double[] range : new double[][] { { 0, 200 }, { 40, 240 }, { 100, 1100 }, { 60, 90 }, { -50, 150 } } )
+		{
+			final double min = range[ 0 ], max = range[ 1 ];
+			assertTrue( lowest < max && highest > min, "The block should have intensities inside the range " + min + " ... " + max );
+
+			final RealUnsignedShortConverter< FloatType > conv16 = new RealUnsignedShortConverter<>( min, max );
+			final short[] fused16 = new short[ n ];
+			fuse( conv16, new UnsignedShortType() ).copy( block, fused16 );
+
+			final RealUnsignedByteConverter< FloatType > conv8 = new RealUnsignedByteConverter<>( min, max );
+			final byte[] fused8 = new byte[ n ];
+			fuse( conv8, new UnsignedByteType() ).copy( block, fused8 );
+
+			final FloatType in = new FloatType();
+			final UnsignedShortType out16 = new UnsignedShortType();
+			final UnsignedByteType out8 = new UnsignedByteType();
+
+			for ( int i = 0; i < n; ++i )
+			{
+				in.set( fused[ i ] );
+				conv16.convert( in, out16 );
+				conv8.convert( in, out8 );
+
+				// one gray level: the blocks compute in float
+				assertEquals( out16.get(), fused16[ i ] & 0xffff, 1, "16 bit, range " + min + " ... " + max + ", fused intensity " + fused[ i ] );
+				assertEquals( out8.get(), fused8[ i ] & 0xff, 1, "8 bit, range " + min + " ... " + max + ", fused intensity " + fused[ i ] );
+			}
+		}
+
+		System.out.println( "✓ 8 and 16 bit output is scaled as the converters define it" );
+	}
+
+	private < T extends RealType< T > & NativeType< T > > BlockSupplier< T > fuse( final Converter< FloatType, T > converter, final T type )
+	{
+		final List< ViewId > viewIds = new ArrayList<>( spimData.getSequenceDescription().getViewDescriptions().values() );
+
+		return BlkAffineFusion.init(
+				converter,
+				spimData.getSequenceDescription().getImgLoader(),
+				viewIds,
+				TransformVirtual.adjustAllTransforms( viewIds, spimData.getViewRegistrations().getViewRegistrations(), Double.NaN, Double.NaN ),
+				spimData.getSequenceDescription().getViewDescriptions(),
+				FusionType.AVG_BLEND,
+				Double.NaN,
+				1,
+				null,
+				bb,
+				type,
+				new int[] { 64, 64, 64 } );
 	}
 
 	public static Pair< BlockSupplier<UnsignedShortType>, Interval > testFusion(

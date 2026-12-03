@@ -336,8 +336,9 @@ public class BlkAffineFusion
 			final RealUnsignedByteConverter< ? > c = Cast.unchecked( converter );
 			final double min = c.getMin();
 			final double max = c.getMax();
+			// ( value - min ) / ( max - min ) * 255, as the converter defines it
 			final float scale = ( float ) ( 255.0 / ( max - min ) );
-			final float offset = ( float ) ( -min / ( max - min ) );
+			final float offset = ( float ) ( -min * 255.0 / ( max - min ) );
 			return floatBlocks
 					.andThen( LinearRange.linearRange( scale, offset ) )
 					.andThen( Convert.convert( type, ClampType.CLAMP ) );
@@ -347,8 +348,9 @@ public class BlkAffineFusion
 			final RealUnsignedShortConverter< ? > c = Cast.unchecked( converter );
 			final double min = c.getMin();
 			final double max = c.getMax();
+			// ( value - min ) / ( max - min ) * 65535, as the converter defines it
 			final float scale = ( float ) ( 65535.0 / ( max - min ) );
-			final float offset = ( float ) ( -min / ( max - min ) );
+			final float offset = ( float ) ( -min * 65535.0 / ( max - min ) );
 			return floatBlocks
 					.andThen( LinearRange.linearRange( scale, offset ) )
 					.andThen( Convert.convert( type, ClampType.CLAMP ) );

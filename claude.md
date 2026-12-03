@@ -827,6 +827,13 @@ Now `init` logs a warning and returns `Background.of( n )` (zeros) through the s
 empty image is the background of the other groups. `BlkThinPlateSplineFusion` had its own guard (`emptyBlockSupplier`, the
 zero of the output type). Test `TestFusion.testFusionOutsideOfAllViews` (all fusion types).
 
+### Lesson: The Minimum of the 8/16 Bit Range Was Not Subtracted (2026-12-03)
+`convertToOutputType` replaces `RealUnsignedByteConverter` / `RealUnsignedShortConverter` by `LinearRange` (`value * scale +
+offset`); the offset was `-min / (max - min)`, without the scale, since 2024-10-01. With a minimum other than 0 every fused
+value was too high by `min * 65535 / (max - min)` (min 40, max 240: 67.3 gave 22063 instead of 8956), in the GUI and in
+BigStitcher-Spark's `--minIntensity`; unnoticed because the dialog's default minimum is 0. Now `-min * scale`. The blocks
+compute in float, so the result may differ from the converter by one gray level. Test `TestFusion.testIntensityRange`.
+
 ## 4D / 5D OME-ZARR Import
 
 Axis order: TCZYX (in metadata) / XYZCT (data dimensions, reversed).
