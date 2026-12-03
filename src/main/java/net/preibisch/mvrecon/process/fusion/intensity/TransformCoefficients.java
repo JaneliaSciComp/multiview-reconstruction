@@ -47,12 +47,16 @@ class TransformCoefficients {
 	static TransformCoefficients create(final Dimensions target, final Coefficients coefficients) {
 		final int n = coefficients.numDimensions();
 
+		// the field spans the image, or its frame (a part of a larger image, see Coefficients.forPart)
+		final double[] fmin = coefficients.frameMin();
+		final double[] fsize = coefficients.frameSize();
+
 		final double[] scale = new double[n];
-		Arrays.setAll(scale, d -> (double) target.dimension(d) / coefficients.size(d));
+		Arrays.setAll(scale, d -> target.dimension(d) * (fsize == null ? 1 : fsize[d]) / coefficients.size(d));
 
 		// shift everything in xy by 0.5 pixels so the coefficient sits in the middle of the block
 		final double[] translation = new double[n];
-		Arrays.setAll(translation, d -> 0.5 * scale[d]);
+		Arrays.setAll(translation, d -> 0.5 * scale[d] + (fmin == null ? 0 : fmin[d] * target.dimension(d)));
 
 		return new TransformCoefficients(scale, translation, coefficients);
 	}

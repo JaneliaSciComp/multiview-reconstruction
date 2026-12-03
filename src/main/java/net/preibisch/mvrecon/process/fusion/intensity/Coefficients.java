@@ -24,6 +24,8 @@ package net.preibisch.mvrecon.process.fusion.intensity;
 
 import java.io.Serializable;
 import java.util.Arrays;
+import net.imglib2.Dimensions;
+import net.imglib2.Interval;
 import net.imglib2.util.IntervalIndexer;
 import net.imglib2.util.Intervals;
 
@@ -58,6 +60,13 @@ public class Coefficients implements Serializable {
 	/** Where the voxels of the view were imaged before; set per image by the caller, never stored. */
 	private final transient Bleaching bleaching;
 
+	/**
+	 * Where the field lies relative to the image it is applied to, in units of that image's size: it starts at
+	 * {@code frameMin} and is {@code frameSize} images large. null = the field spans the image (the default). Lets
+	 * the field of a whole view correct a part of it (a split view), at any resolution level. Not written by CoefficientsIO.
+	 */
+	private final double[] frameMin, frameSize;
+
 	public Coefficients(
 			final double[][] coefficients,
 			final int... fieldDimensions) {
@@ -81,16 +90,51 @@ public class Coefficients implements Serializable {
 		threshold = Double.NaN;
 		bleachFactor = 0;
 		bleaching = null;
+		frameMin = frameSize = null;
 	}
 
 	private Coefficients(final Coefficients other, final double threshold, final double bleachFactor,
 			final Bleaching bleaching) {
+		this(other, threshold, bleachFactor, bleaching, other.frameMin, other.frameSize);
+	}
+
+	private Coefficients(final Coefficients other, final double threshold, final double bleachFactor,
+			final Bleaching bleaching, final double[] frameMin, final double[] frameSize) {
 		this.size = other.size;
 		this.strides = other.strides;
 		this.flattenedCoefficients = other.flattenedCoefficients;
 		this.threshold = threshold;
 		this.bleachFactor = bleachFactor;
 		this.bleaching = bleaching;
+		this.frameMin = frameMin;
+		this.frameSize = frameSize;
+	}
+
+	/**
+	 * @return a view of these coefficients (a field over a whole image) for the part {@code part} of that image
+	 *         ({@code imageSize} large, at the same resolution); null part = the whole image
+	 */
+	public Coefficients forPart(final Interval part, final Dimensions imageSize) {
+		if (part == null)
+			return new Coefficients(this, threshold, bleachFactor, bleaching, null, null);
+		final int n = part.numDimensions();
+		final double[] min = new double[n];
+		final double[] size = new double[n];
+		for (int d = 0; d < n; ++d) {
+			min[d] = -(double) part.min(d) / part.dimension(d);
+			size[d] = (double) imageSize.dimension(d) / part.dimension(d);
+		}
+		return new Coefficients(this, threshold, bleachFactor, bleaching, min, size);
+	}
+
+	/** @return see {@link #forPart}, null = the field spans the image */
+	double[] frameMin() {
+		return frameMin;
+	}
+
+	/** @return see {@link #forPart}, null = the field spans the image */
+	double[] frameSize() {
+		return frameSize;
 	}
 
 	/**

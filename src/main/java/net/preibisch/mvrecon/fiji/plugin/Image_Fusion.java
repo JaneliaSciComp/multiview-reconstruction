@@ -250,7 +250,7 @@ public class Image_Fusion implements PlugIn
 						fusion.getAnisotropyFactor(),
 						fusion.getInterpolation(),
 						null, // fusion order
-						null, // intensity coefficients are keyed by the underlying views, see queryDetails
+						fusion.adjustIntensities() ? spimData.getIntensityAdjustments().getUnsplitCoefficients( fusion.intensityOnlyAboveThreshold() ) : null,
 						fusion.getBoundingBox(),
 						(RealType & NativeType)type,
 						blocksize,

@@ -85,6 +85,7 @@ import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitMultiResolutionImgLoader;
 import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViews;
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.CorrespondingInterestPoints;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPoint;
@@ -633,10 +634,11 @@ public class SplittingTools
 
 		final PointSpreadFunctions psfs = new PointSpreadFunctions( newPsfs );
 
-		// TODO: fix intensity adjustments?
+		// intensity correction is usually computed before splitting: the split views use the unsplit dataset's
+		final IntensityAdjustments intensityAdjustments = IntensityAdjustments.ofUnsplit( spimData.getIntensityAdjustments(), SplitViews.of( imgLoader ) );
 
 		// finally create the SpimData itself based on the sequence description and the view registration
-		final SpimData2 spimDataNew = new SpimData2( spimData.getBasePathURI(), sequenceDescription, viewRegistrations, viewInterestPoints, spimData.getBoundingBoxes(), psfs, new StitchingResults(), new IntensityAdjustments() );
+		final SpimData2 spimDataNew = new SpimData2( spimData.getBasePathURI(), sequenceDescription, viewRegistrations, viewInterestPoints, spimData.getBoundingBoxes(), psfs, new StitchingResults(), intensityAdjustments );
 
 		return spimDataNew;
 	}

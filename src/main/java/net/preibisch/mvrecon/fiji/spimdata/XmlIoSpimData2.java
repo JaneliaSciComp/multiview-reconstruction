@@ -44,6 +44,7 @@ import net.preibisch.mvrecon.fiji.spimdata.actionhistory.XmlIoActionHistory;
 import net.preibisch.mvrecon.fiji.spimdata.displaysettings.XmlIoDisplaySettings;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBoxes;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.XmlIoBoundingBoxes;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViews;
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.IntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.intensityadjust.XmlIoIntensityAdjustments;
 import net.preibisch.mvrecon.fiji.spimdata.interestpoints.InterestPointArrays;
@@ -266,6 +267,9 @@ public class XmlIoSpimData2 extends XmlIoAbstractSpimData< SequenceDescription, 
 			intensityAdjustments = new IntensityAdjustments();
 		else
 			intensityAdjustments = xmlIntensityAdjustments.fromXml( elem, spimData.getBasePathURI(), seq.getViewDescriptions().keySet() );
+		// the coefficients of a split dataset are those of its unsplit views
+		if ( SplitViews.of( seq.getImgLoader() ) != null )
+			intensityAdjustments.setSplit( SplitViews.of( seq.getImgLoader() ) );
 		spimData.setIntensityAdjustments( intensityAdjustments );
 
 		final ActionHistory actionHistory;

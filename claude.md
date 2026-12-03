@@ -822,8 +822,19 @@ mask `BlockSupplier` per remaining view, combines them (`WeightedAverage`, `MaxI
 `Image_Fusion` runs `BlkAffineFusion` or, for a split dataset (`SplitViewerImgLoader`), `SplitImgLoaderThinPlateSplineFusion.init`
 (dialog "Fusion_method" + "TPS_correspondences", both only shown for split datasets; recorded as Spark `fusion -fm THIN_PLATE_SPLINE
 [--tpsCorrespondenceLabel]`). The old interest-point non-rigid (`LazyNonRigidFusion`, `NonRigidParametersGUI`) is gone from the fusion
-dialog; deconvolution and "Visualize Non-Rigid" still use it. TPS: no content-based fusion, no intensity adjustments (the coefficients
-are keyed by split views, the TPS fuses the underlying ones); the GUI's downsampling goes in through `init`'s new last parameter.
+dialog; deconvolution and "Visualize Non-Rigid" still use it. TPS: no content-based fusion; the GUI's downsampling goes in through
+`init`'s new last parameter.
+
+**Intensity and flatfield of a split dataset are the unsplit views' (2026-12-03).**`IntensityAdjustments` of a split dataset (`split`,
+a `SplitViews` = new2oldSetupId, intervals, unsplit `SequenceDescription`, from any of the three split loaders) is keyed by the
+unsplit views: set by `SplittingTools` (`ofUnsplit`: the coefficients and container of the dataset it splits) and on every XML load
+(`XmlIoSpimData2` → `setSplit`, the container is read for the unsplit views). `getCoefficients()` / `get` give a split view its unsplit
+view's field for its part (`Coefficients.forPart`: a frame in units of the image size, so it holds at every pyramid level;
+`TransformCoefficients.create` honours it, not written by `CoefficientsIO`), so affine fusion and the preview need nothing;
+`getUnsplitCoefficients` is what the TPS gets. `put`/`remove`/`save` take unsplit views. A split of a split keeps none. Flatfields
+need nothing: the flatfield loader sits below the split loader and both fusions open the images through it. BigStitcher-Spark's
+`SplitDatasets` still writes `new IntensityAdjustments()` (fine once the XML is loaded, but the coefficients are not referenced).
+Test `SplitIntensityTest`.
 
 ### Lesson: A Fusion Group Outside of the Bounding Box (2026-12-03)
 The combiners take the number of dimensions from `images.get( 0 )`, so a fusion without any overlapping view threw

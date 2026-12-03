@@ -500,13 +500,6 @@ public class FusionGUI implements FusionExportInterface
 		}
 		else
 			adjustIntensities = false;
-
-		if ( useTPS() && adjustIntensities )
-		{
-			// ponytail: the coefficients are keyed by the split views, the TPS fuses the underlying ones; map them when needed
-			IOFunctions.println( "Intensity adjustments are not applied by thin plate spline fusion." );
-			adjustIntensities = false;
-		}
 		if ( avgAnisoF > 1.01 || avgAnisoF < 0.99 )
 			preserveAnisotropy = defaultPreserveAnisotropy = gd.getNextBoolean();
 		else
