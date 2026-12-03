@@ -413,11 +413,9 @@ public class ActionToSparkCli
 		);
 		createContainer.requiresNonRigid = false;
 		fusion.add( createContainer );
-		// fusionMethod/overlapExpansion (-fm/-oe) are intentionally NOT recorded by the mvrecon GUI:
-		// FusionMethod.THIN_PLATE_SPLINE is a split-dataset (oct-tree) capability
-		// (BlkThinPlateSplineFusion) that Image_Fusion/ExportN5Api never wires up today, so this
-		// path can only ever run as Spark's default AFFINE. Revisit once the GUI can drive TPS here
-		// (distinct from the "nonrigid-fusion" interest-point-based TPS below).
+		// fusionMethod (-fm THIN_PLATE_SPLINE) and tpsCorrespondenceLabel are recorded by Image_Fusion
+		// when TPS fusion of a split dataset was chosen; overlapExpansion (-oe) is never recorded
+		// (Spark's TPS default, 50, is what the GUI uses).
 		final Recipe fusionRun = new Recipe(
 				"fusion", false, // fusion uses container metadata, not -x
 				new String[]{ "n5Path", "-o" },
@@ -425,6 +423,7 @@ public class ActionToSparkCli
 				new String[]{ "fusion", "-f" },
 				new String[]{ "fusionMethod", "-fm" },
 				new String[]{ "overlapExpansion", "-oe" },
+				new String[]{ "tpsCorrespondenceLabel", "--tpsCorrespondenceLabel" },
 				new String[]{ "blockScale", "--blockScale" },
 				new String[]{ "channelId", "--channelId" },
 				new String[]{ "timepointId", "--timepointId" }

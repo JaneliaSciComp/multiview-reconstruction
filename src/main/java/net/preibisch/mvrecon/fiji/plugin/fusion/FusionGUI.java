@@ -28,6 +28,7 @@ import java.awt.Label;
 import java.awt.TextField;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -55,6 +56,7 @@ import net.preibisch.mvrecon.fiji.plugin.util.GUIHelper;
 import net.preibisch.mvrecon.fiji.plugin.util.PluginHelper;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.boundingbox.BoundingBox;
+import net.preibisch.mvrecon.fiji.spimdata.imgloaders.splitting.SplitViewerImgLoader;
 import net.preibisch.mvrecon.process.boundingbox.BoundingBoxTools;
 import net.preibisch.mvrecon.process.downsampling.DownsampleTools;
 import net.preibisch.mvrecon.process.export.DisplayImage;
@@ -64,6 +66,7 @@ import net.preibisch.mvrecon.process.export.ImgExport;
 import net.preibisch.mvrecon.process.export.OpenSeaDragon;
 import net.preibisch.mvrecon.process.export.Save3dTIFF;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
+import net.preibisch.mvrecon.process.interestpointdetection.InterestPointTools;
 import net.preibisch.mvrecon.process.interestpointregistration.TransformationTools;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -88,6 +91,13 @@ public class FusionGUI implements FusionExportInterface
 			"Avg, Blending & Content Based", "Max intensity", "First Tile Wins (lowest ViewSetupId)",
 			"Last Tile Wins (highest ViewSetupId)", "Pixel Closest To Its Tile Center Wins" };
 	public static int defaultFusionType = 1;
+
+	// thin plate spline fusion needs a split dataset (SplitViewerImgLoader): the split views'
+	// registrations become the landmarks of one TPS per underlying view
+	public static String[] fusionMethods = new String[] { "Affine", "Thin plate spline (TPS)" };
+	public static int defaultFusionMethod = 0;
+	public static final String noTPSLabel = "-= None (split centers only) =-";
+	public static int defaultTPSLabel = 0;
 
 	public static String[] pixelTypes1 = new String[]{ "32-bit floating point", "16-bit unsigned integer", "8-bit unsigned integer" };
 	public static int defaultPixelType = 0;
@@ -127,7 +137,8 @@ public class FusionGUI implements FusionExportInterface
 	protected double avgAnisoF;
 	protected int imgExport = defaultImgExportAlgorithm;
 
-	protected NonRigidParametersGUI nrgui;
+	protected int fusionMethod = 0;
+	protected String tpsLabel = null;
 
 	static
 	{
@@ -216,7 +227,10 @@ public class FusionGUI implements FusionExportInterface
 	public double minIntensity() { return min; }
 	public double maxIntensity() { return max; }
 
-	public NonRigidParametersGUI getNonRigidParameters() { return nrgui; }
+	public boolean isSplitDataset() { return spimData.getSequenceDescription().getImgLoader() instanceof SplitViewerImgLoader; }
+	public boolean useTPS() { return fusionMethod == 1; }
+	/** interest point label whose correspondences add landmarks to the TPS, null = split centers only */
+	public String getTPSLabel() { return tpsLabel; }
 
 	@Override
 	public double getDownsampling(){ return downsampling; }
@@ -304,8 +318,8 @@ public class FusionGUI implements FusionExportInterface
 
 	public boolean queryDetails()
 	{
-		final boolean enableNonRigid = NonRigidParametersGUI.enableNonRigid;
-		final Choice boundingBoxChoice, pixelTypeChoice, /*cachingChoice, */nonrigidChoice, splitChoice;
+		final boolean split = isSplitDataset();
+		final Choice boundingBoxChoice, pixelTypeChoice, /*cachingChoice, */fusionMethodChoice, splitChoice;
 		final TextField downsampleField;
 		final Checkbox anisoCheckbox;
 
@@ -343,16 +357,38 @@ public class FusionGUI implements FusionExportInterface
 		//cachingChoice = PluginHelper.isHeadless() ? null : (Choice)gd.getChoices().lastElement();
 		//gd.addMessage( "We advise using VIRTUAL for saving at TIFF, and CACHED for saving as HDF5 if memory is low", GUIHelper.smallStatusFont, GUIHelper.neutral );
 
-		this.nrgui = new NonRigidParametersGUI( spimData, views );
-		if ( enableNonRigid )
+		final String[] tpsLabels;
+		if ( split )
 		{
-			this.nrgui.addQuery( gd );
-			nonrigidChoice = PluginHelper.isHeadless() ? null : (Choice)gd.getChoices().lastElement();
+			gd.addChoice( "Fusion_method", fusionMethods, fusionMethods[ defaultFusionMethod ] );
+			fusionMethodChoice = PluginHelper.isHeadless() ? null : (Choice)gd.getChoices().lastElement();
+
+			HashMap< String, Integer > corrMap;
+			try
+			{
+				corrMap = InterestPointTools.getAllCorrespondingInterestPointMap( spimData.getViewInterestPoints(), views );
+			}
+			catch ( Exception e )
+			{
+				IOFunctions.println( "Could not load interest points for TPS landmarks: " + e );
+				corrMap = new HashMap<>();
+			}
+
+			tpsLabels = new String[ corrMap.size() + 1 ];
+			tpsLabels[ 0 ] = noTPSLabel;
+			int l = 1;
+			for ( final String label : corrMap.keySet() )
+				tpsLabels[ l++ ] = label;
+
+			if ( defaultTPSLabel >= tpsLabels.length )
+				defaultTPSLabel = 0;
+
+			gd.addChoice( "TPS_correspondences (landmarks between split views)", tpsLabels, tpsLabels[ defaultTPSLabel ] );
 		}
 		else
 		{
-			this.nrgui.isActive = false;
-			nonrigidChoice = null;
+			fusionMethodChoice = null;
+			tpsLabels = null;
 		}
 
 		//gd.addCheckbox( "Blend images smoothly", defaultUseBlending );
@@ -397,7 +433,7 @@ public class FusionGUI implements FusionExportInterface
 					downsampleField,
 					pixelTypeChoice,
 					//cachingChoice,
-					nonrigidChoice,
+					fusionMethodChoice,
 					//contentbasedCheckbox,
 					anisoCheckbox,
 					splitChoice,
@@ -439,10 +475,22 @@ public class FusionGUI implements FusionExportInterface
 		//defineMinMax = defaultDefineMinMax = gd.getNextBoolean();
 		//cacheType = defaultCache = gd.getNextChoiceIndex();
 
-		if ( enableNonRigid )
+		if ( split )
 		{
-			if ( !this.nrgui.parseQuery( gd, false ) )
-				return false;
+			fusionMethod = defaultFusionMethod = gd.getNextChoiceIndex();
+			final int labelIndex = defaultTPSLabel = gd.getNextChoiceIndex();
+			tpsLabel = labelIndex == 0 ? null : tpsLabels[ labelIndex ];
+		}
+		else
+		{
+			fusionMethod = 0;
+			tpsLabel = null;
+		}
+
+		if ( useTPS() && ( getFusionType() == FusionType.AVG_CONTENT || getFusionType() == FusionType.AVG_BLEND_CONTENT ) )
+		{
+			IOFunctions.println( "Content-based fusion is not supported by thin plate spline fusion, stopping." );
+			return false;
 		}
 
 		if ( hasIntensityAdjustments )
@@ -452,6 +500,13 @@ public class FusionGUI implements FusionExportInterface
 		}
 		else
 			adjustIntensities = false;
+
+		if ( useTPS() && adjustIntensities )
+		{
+			// ponytail: the coefficients are keyed by the split views, the TPS fuses the underlying ones; map them when needed
+			IOFunctions.println( "Intensity adjustments are not applied by thin plate spline fusion." );
+			adjustIntensities = false;
+		}
 		if ( avgAnisoF > 1.01 || avgAnisoF < 0.99 )
 			preserveAnisotropy = defaultPreserveAnisotropy = gd.getNextBoolean();
 		else
@@ -462,10 +517,6 @@ public class FusionGUI implements FusionExportInterface
 
 		splittingType = defaultSplittingType = gd.getNextChoiceIndex();
 		imgExport = defaultImgExportAlgorithm = gd.getNextChoiceIndex();
-
-		if ( this.nrgui.isActive() && this.nrgui.userSelectedAdvancedParameters() )
-			if ( !this.nrgui.advancedParameters() )
-				return false;
 
 		if ( pixelType > 0 )
 		{
@@ -504,16 +555,9 @@ public class FusionGUI implements FusionExportInterface
 		IOFunctions.println( "ImgLoader.isVirtual(): " + isImgLoaderVirtual() );
 		IOFunctions.println( "ImgLoader.isMultiResolution(): " + isMultiResolution() );
 
-		IOFunctions.println( "Non-Rigid active: " + this.nrgui.isActive() );
-		if ( this.nrgui.isActive() )
-		{
-			IOFunctions.println( "Non-Rigid alpha: " + this.nrgui.getAlpha() );
-			IOFunctions.println( "Non-Rigid cpd: " + this.nrgui.getControlPointDistance() );
-			IOFunctions.println( "Non-Rigid showDistanceMap: " + this.nrgui.showDistanceMap() );
-			IOFunctions.println( "Non-Rigid nonRigidAcrossTime: " + this.nrgui.nonRigidAcrossTime() );
-			for ( final String label : this.nrgui.getLabels() )
-				IOFunctions.println( "Non-Rigid Label: " + label );
-		}
+		IOFunctions.println( "Fusion method: " + fusionMethods[ fusionMethod ] );
+		if ( useTPS() )
+			IOFunctions.println( "TPS correspondences: " + ( tpsLabel == null ? "none (split centers only)" : tpsLabel ) );
 
 		return true;
 	}

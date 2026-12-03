@@ -249,7 +249,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 				splitViewDescriptions, fusionType, intervalExpansion, anisotropyFactor,
 				interpolationMethod, fusionMap, intensityAdjustmentCoefficients, fusionInterval,
 				type, blockSize, viewInterestPoints, correspondenceLabel, minNumCorrespondences,
-				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis, null, null, null );
+				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis, null, null, null, Double.NaN );
 	}
 
 	/**
@@ -282,7 +282,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 				splitViewDescriptions, fusionType, intervalExpansion, anisotropyFactor,
 				interpolationMethod, fusionMap, intensityAdjustmentCoefficients, fusionInterval,
 				type, blockSize, viewInterestPoints, correspondenceLabel, minNumCorrespondences,
-				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis, null, null, landmarkVisitor );
+				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis, null, null, landmarkVisitor, Double.NaN );
 	}
 
 	public static < T extends RealType< T > & NativeType< T > > BlockSupplier< T > init(
@@ -308,7 +308,8 @@ public class SplitImgLoaderThinPlateSplineFusion
 			final int seamSamplesPerAxis,                // surface samples per axis fallback; 2 = corners only
 			final int[] seamSamplesScheduleThresholds,   // nullable; sorted ascending. Per-split: count <= thresholds[i] -> values[i]
 			final int[] seamSamplesScheduleValues,       // nullable; parallel to thresholds; fallback = seamSamplesPerAxis
-			final Consumer< LandmarkRecord > landmarkVisitor )  // nullable; invoked once per emitted landmark
+			final Consumer< LandmarkRecord > landmarkVisitor,  // nullable; invoked once per emitted landmark
+			final double downsampling )                        // Double.NaN = none; fusionInterval must be downsampled the same way
 	{
 		// assemble all underlying viewIds (which will expand the list of splitViews to all the underlying viewids consist of)
 		final List< ViewId > underlyingViewIds = underlyingViewIds( splitViewIdsInput, splitImgLoader.new2oldSetupId() );
@@ -332,7 +333,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 		final Map< ViewId, List< DonatedNail > > nailDonations = anchorOverlapCorners
 				? computeCrossViewNailDonations(
 						splitImgLoader, old2newSetupId, splitViewRegistrations, underlyingViewIds,
-						anisotropyFactor, Double.NaN,
+						anisotropyFactor, downsampling,
 						viewInterestPoints, correspondenceLabel, minNumCorrespondences,
 						cornerCoverageRadius, seamSamplesPerAxis,
 						seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor )
@@ -343,7 +344,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 		for ( final ViewId underlyingViewId : underlyingViewIds )
 		{
 			final Landmarks landmarks = getCoefficients( splitImgLoader, old2newSetupId, splitViewRegistrations,
-					underlyingViewId, anisotropyFactor, Double.NaN,
+					underlyingViewId, anisotropyFactor, downsampling,
 					viewInterestPoints, correspondenceLabel, minNumCorrespondences,
 					anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis,
 					seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor,

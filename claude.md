@@ -818,6 +818,13 @@ All ZARR (v3) format checks are paired with `|| StorageFormat.ZARR2` (11 sites: 
 mask `BlockSupplier` per remaining view, combines them (`WeightedAverage`, `MaxIntensity`, `LowestViewIdWins`, `HighestViewIdWins`,
 `ClosestPixelWins`) and converts to the output type (`convertToOutputType`, shared with `BlkThinPlateSplineFusion`).
 
+### GUI Fusion: Affine or TPS (2026-12-03)
+`Image_Fusion` runs `BlkAffineFusion` or, for a split dataset (`SplitViewerImgLoader`), `SplitImgLoaderThinPlateSplineFusion.init`
+(dialog "Fusion_method" + "TPS_correspondences", both only shown for split datasets; recorded as Spark `fusion -fm THIN_PLATE_SPLINE
+[--tpsCorrespondenceLabel]`). The old interest-point non-rigid (`LazyNonRigidFusion`, `NonRigidParametersGUI`) is gone from the fusion
+dialog; deconvolution and "Visualize Non-Rigid" still use it. TPS: no content-based fusion, no intensity adjustments (the coefficients
+are keyed by split views, the TPS fuses the underlying ones); the GUI's downsampling goes in through `init`'s new last parameter.
+
 ### Lesson: A Fusion Group Outside of the Bounding Box (2026-12-03)
 The combiners take the number of dimensions from `images.get( 0 )`, so a fusion without any overlapping view threw
 `IndexOutOfBoundsException: Index 0 out of bounds for length 0` (Stephan, Fiji with 9.0.12: a saved bounding box and a fusion
