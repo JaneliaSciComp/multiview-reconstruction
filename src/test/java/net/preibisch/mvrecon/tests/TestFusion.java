@@ -25,6 +25,7 @@ package net.preibisch.mvrecon.tests;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -131,6 +132,39 @@ public class TestFusion
 		assertEquals( 45, img.getAt( 39, 41, 12 ).get(), "Expecting specific pixel intensity at scaled coordinates." );
 
 		System.out.println( "✓ 2x2x2 downsampling fusion test passed" );
+	}
+
+	/**
+	 * A bounding box that none of the views overlaps (in the GUI: a fusion group that lies outside of the
+	 * selected bounding box) is fused to an empty image, as a block that no view overlaps is in any fusion.
+	 * It threw an IndexOutOfBoundsException in the constructors of the combiners (WeightedAverage, ...).
+	 */
+	@Test
+	public void testFusionOutsideOfAllViews()
+	{
+		final long[] min = bb.minAsLongArray();
+		final long[] max = bb.maxAsLongArray();
+		min[ 0 ] += 100000;
+		max[ 0 ] += 100000;
+		final Interval outside = new FinalInterval( min, max );
+
+		for ( final FusionType fusionType : FusionType.values() )
+		{
+			final Pair<BlockSupplier<UnsignedShortType>, Interval> blks =
+					testFusion( spimData, outside, fusionType, 2.0, 4.0 );
+
+			assertEquals( 3, blks.getA().numDimensions(), fusionType + ": expecting a 3d image." );
+
+			final Interval interval = FinalInterval.createMinSize( 5, 7, 3, 40, 20, 10 );
+			final short[] block = new short[ 40 * 20 * 10 ];
+			Arrays.fill( block, (short)1 );
+			blks.getA().copy( interval, block );
+
+			for ( final short value : block )
+				assertEquals( 0, value, fusionType + ": expecting an empty image outside of all views." );
+		}
+
+		System.out.println( "✓ Fusion outside of all views gives an empty image for all fusion types" );
 	}
 
 	public static Pair< BlockSupplier<UnsignedShortType>, Interval > testFusion(

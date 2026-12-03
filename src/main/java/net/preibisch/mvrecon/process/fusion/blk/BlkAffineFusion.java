@@ -184,6 +184,18 @@ public class BlkAffineFusion
 				.filter( fusionInterval )
 				.offset( fusionInterval.minAsLongArray() );
 
+		// None of the views overlaps the fusionInterval, e.g. a fusion group (timepoint, channel, single view)
+		// that lies outside of the selected bounding box. The combiners below take the number of dimensions
+		// from their first image (IndexOutOfBoundsException), and there is nothing to fuse: the image is
+		// background, converted to the output type like the background of any other fused image.
+		if ( overlap.numViews() == 0 )
+		{
+			IOFunctions.println( "WARNING: none of the " + viewIds.size() + " view(s) overlaps the bounding box "
+					+ Util.printInterval( fusionInterval ) + ", the fused image is empty." );
+
+			return convertToOutputType( Background.of( fusionInterval.numDimensions() ), converter, type ).tile( 32 );
+		}
+
 		final List< BlockSupplier< FloatType > > images = new ArrayList<>( overlap.numViews() );
 		final List< BlockSupplier< FloatType > > weights = new ArrayList<>( overlap.numViews() );
 		final List< BlockSupplier< UnsignedByteType > > masks = new ArrayList<>( overlap.numViews() );

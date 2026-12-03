@@ -812,6 +812,21 @@ All ZARR (v3) format checks are paired with `|| StorageFormat.ZARR2` (11 sites: 
 ### Test Status
 `TestN5Zarr` multi-resolution sharding tests fail with NPE at `PaddedRawBlockCodec.encode()` (via `writeDownsampledBlock` → `N5Utils.saveNonEmptyBlock`). Production GUI export works. Hypothesis: test-specific parameter init issue.
 
+## Block-Based Fusion (`process.fusion.blk`)
+
+`BlkAffineFusion.init` pre-filters the views against the fusion interval (`Overlap.filter`), builds one image and one weight or
+mask `BlockSupplier` per remaining view, combines them (`WeightedAverage`, `MaxIntensity`, `LowestViewIdWins`, `HighestViewIdWins`,
+`ClosestPixelWins`) and converts to the output type (`convertToOutputType`, shared with `BlkThinPlateSplineFusion`).
+
+### Lesson: A Fusion Group Outside of the Bounding Box (2026-12-03)
+The combiners take the number of dimensions from `images.get( 0 )`, so a fusion without any overlapping view threw
+`IndexOutOfBoundsException: Index 0 out of bounds for length 0` (Stephan, Fiji with 9.0.12: a saved bounding box and a fusion
+group, i.e. a timepoint/channel or a single view, that lies outside of it; "Currently Selected Views" / "All Views" cannot
+cause it). `FusionTools.fuseVirtual` returned a constant-zero image there ("nothing to save..."), the rewrite lost the case.
+Now `init` logs a warning and returns `Background.of( n )` (zeros) through the same conversion as any fused image, so the
+empty image is the background of the other groups. `BlkThinPlateSplineFusion` had its own guard (`emptyBlockSupplier`, the
+zero of the output type). Test `TestFusion.testFusionOutsideOfAllViews` (all fusion types).
+
 ## 4D / 5D OME-ZARR Import
 
 Axis order: TCZYX (in metadata) / XYZCT (data dimensions, reversed).
