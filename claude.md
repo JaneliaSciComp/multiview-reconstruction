@@ -823,7 +823,10 @@ mask `BlockSupplier` per remaining view, combines them (`WeightedAverage`, `MaxI
 (dialog "Fusion_method" + "TPS_correspondences", both only shown for split datasets; recorded as Spark `fusion -fm THIN_PLATE_SPLINE
 [--tpsCorrespondenceLabel]`). The old interest-point non-rigid (`LazyNonRigidFusion`, `NonRigidParametersGUI`) is gone from the fusion
 dialog; deconvolution and "Visualize Non-Rigid" still use it. TPS: no content-based fusion; the GUI's downsampling goes in through
-`init`'s new last parameter.
+`init`'s new last parameter. `BlkThinPlateSplineFusion.init` builds the TPS (`setupTps`) and the displacement fields
+(`DisplacementFields.sample`, single-threaded in imglib2-algorithm) one view per thread (2026-12-04; they were sequential, which
+only the GUI noticed: BigStitcher-Spark builds the fields itself with `DisplacementFieldN5Tools.writeDisplacementFieldBlock` and
+enters at `initWithLoadedDfields`). A few large views still leave cores idle. Test `ParallelTpsInitTest`.
 
 **Intensity and flatfield of a split dataset are the unsplit views' (2026-12-03).**`IntensityAdjustments` of a split dataset (`split`,
 a `SplitViews` = new2oldSetupId, intervals, unsplit `SequenceDescription`, from any of the three split loaders) is keyed by the

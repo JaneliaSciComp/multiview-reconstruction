@@ -34,6 +34,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ForkJoinPool;
+import java.util.function.Consumer;
 
 import mpicbg.models.AffineModel3D;
 import mpicbg.models.IllDefinedDataPointsException;
@@ -75,6 +79,7 @@ import net.imglib2.util.Intervals;
 import net.imglib2.util.Util;
 import net.imglib2.view.Views;
 import net.preibisch.legacy.io.IOFunctions;
+import net.preibisch.mvrecon.Threads;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI.FusionType;
 import net.preibisch.mvrecon.process.fusion.FusionTools;
 import net.preibisch.mvrecon.process.fusion.blk.tps.BlendingFunction3D;
@@ -152,24 +157,25 @@ public class BlkThinPlateSplineFusion
 		// TPS inverse for the bounding boxes and are used downstream for blending-weight
 		// adjustment. Done once here so initWithLoadedDfields no longer needs the full
 		// landmark map and can be driven from a cached-affines container instead.
-		final Map< ViewId, ThinplateSplineTransform > tpsMap = new HashMap<>();
-		final Map< ViewId, AffineTransform3D > approximateAffines = new HashMap<>();
-		final Map< ViewId, Interval > viewBounds = new HashMap<>();
-		for ( final ViewId viewId : sortedViewIds )
-		{
+		// Both steps run one view per thread: every view has its own TPS, nothing is shared.
+		// (BigStitcher-Spark builds the dfields itself and enters at initWithLoadedDfields.)
+		final Map< ViewId, ThinplateSplineTransform > tpsMap = new ConcurrentHashMap<>();
+		final Map< ViewId, AffineTransform3D > approximateAffines = new ConcurrentHashMap<>();
+		final Map< ViewId, Interval > viewBounds = new ConcurrentHashMap<>();
+		forEachView( sortedViewIds, viewId -> {
 			final TpsSetup setup = setupTps( viewLandmarks.get( viewId ), viewDimensions.get( viewId ) );
 			tpsMap.put( viewId, setup.tps );
 			approximateAffines.put( viewId, setup.approximateAffine );
 			viewBounds.put( viewId, setup.boundingBox );
-		}
+		} );
 
 		// Sample the dfield (eager ArrayImg allocation) only for views that overlap
 		// the fusionInterval. This preserves the historical optimization where
 		// non-overlapping views never trigger a TPS rasterization.
 		final Overlap preFilterOverlap = new Overlap( sortedViewIds, viewBounds, defaultIntervalExpansion, 3 ).filter( fusionInterval );
-		final Map< ViewId, TransformedDisplacementField< DoubleType > > rawDfields = new HashMap<>();
-		for ( final ViewId viewId : preFilterOverlap.getViewIds() )
-			rawDfields.put( viewId, DisplacementFields.sample( tpsMap.get( viewId ), viewBounds.get( viewId ), spacing ) );
+		final Map< ViewId, TransformedDisplacementField< DoubleType > > rawDfields = new ConcurrentHashMap<>();
+		forEachView( preFilterOverlap.getViewIds(), viewId ->
+				rawDfields.put( viewId, DisplacementFields.sample( tpsMap.get( viewId ), viewBounds.get( viewId ), spacing ) ) );
 
 		return initWithLoadedDfields(
 				converter, imgLoader, viewIds, viewDescriptions, approximateAffines,
@@ -177,6 +183,29 @@ public class BlkThinPlateSplineFusion
 				fusionType, anisotropyFactor, interpolationMethod,
 				fusionOrder, intensityAdjustmentCoefficients, fusionInterval,
 				type, blockSize );
+	}
+
+	/** runs {@code action} for every view on {@link Threads#numThreads()} threads */
+	private static void forEachView( final Collection< ? extends ViewId > viewIds, final Consumer< ViewId > action )
+	{
+		final ForkJoinPool pool = new ForkJoinPool( Threads.numThreads() );
+		try
+		{
+			pool.submit( () -> viewIds.parallelStream().forEach( action ) ).get();
+		}
+		catch ( final InterruptedException e )
+		{
+			Thread.currentThread().interrupt();
+			throw new RuntimeException( e );
+		}
+		catch ( final ExecutionException e )
+		{
+			throw e.getCause() instanceof RuntimeException r ? r : new RuntimeException( e.getCause() );
+		}
+		finally
+		{
+			pool.shutdown();
+		}
 	}
 
 	/**
