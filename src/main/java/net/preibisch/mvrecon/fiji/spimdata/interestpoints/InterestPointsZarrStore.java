@@ -561,9 +561,11 @@ public class InterestPointsZarrStore
 					names.add( name );
 
 		final List< String > newNames = new ArrayList<>();
+		final HashSet< String > listed = new HashSet<>( names );
+		final boolean removed;
 		synchronized ( lock )
 		{
-			parsedStagingFiles.keySet().retainAll( new HashSet<>( names ) );
+			removed = parsedStagingFiles.keySet().retainAll( listed );
 			for ( final String name : names )
 				if ( !parsedStagingFiles.containsKey( name ) )
 					newNames.add( name );
@@ -588,7 +590,10 @@ public class InterestPointsZarrStore
 		synchronized ( lock )
 		{
 			parsedStagingFiles.putAll( parsed );
-			rebuildStagingMaps();
+			// only when the listing changed: the maps are built from every staging file, and the listing is repeated
+			// after every new list handle
+			if ( removed || !parsed.isEmpty() )
+				rebuildStagingMaps();
 			stagingListedVersion = version; // stale again if the version was increased while listing
 		}
 	}
