@@ -38,7 +38,6 @@ import mpicbg.models.Model;
 import mpicbg.models.NotEnoughDataPointsException;
 import mpicbg.models.RigidModel3D;
 import mpicbg.models.Tile;
-import mpicbg.models.TileConfiguration;
 import mpicbg.models.TileUtil;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.util.Pair;
@@ -96,14 +95,17 @@ public class GlobalOpt
 		Collections.sort( views );
 
 		// add and fix tiles as defined in the GlobalOptimizationType
-		final TileConfiguration tc = addAndFixTiles( views, map, fixedViews, groups );
+		final CompressedMatches.Configuration tc = addAndFixTiles( views, map, fixedViews, groups );
 		
 		if ( tc.getTiles().size() == 0 )
 		{
 			IOFunctions.println( "There are no connected tiles, cannot do an optimization. Quitting." );
 			return null;
 		}
-		
+
+		// no link removal: only the fits matter, and the compressed matches give the same ones
+		final CompressedMatches compressed = CompressedMatches.compress( tc.getTiles() );
+
 		// now perform the global optimization
 		try
 		{
@@ -135,6 +137,10 @@ public class GlobalOpt
 					Threads.numThreads(),
 					!AlignmentLog.restricted ); // verbose = one line per iteration on stdout
 
+			// the errors of the original matches
+			if ( compressed != null )
+				compressed.restore( tc );
+
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + 
 				tc.getTiles().size() +  " view-tiles (Model=" + model.getClass().getSimpleName()  + "):" );
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + tc.getError() + "px" );
@@ -145,6 +151,11 @@ public class GlobalOpt
 		{
 			IOFunctions.println( "Global optimization failed: " + e );
 			e.printStackTrace();
+		}
+		finally
+		{
+			if ( compressed != null )
+				compressed.restore( tc );
 		}
 		
 		// TODO: We assume it is Affine3D here
@@ -189,14 +200,14 @@ public class GlobalOpt
 		return new ValuePair<>( map, groups );
 	}
 
-	protected static < M extends Model< M > > TileConfiguration addAndFixTiles(
+	protected static < M extends Model< M > > CompressedMatches.Configuration addAndFixTiles(
 			final Collection< ViewId > views,
 			final HashMap< ViewId, Tile< M > > map,
 			final Collection< ViewId > fixedViews,
 			final Collection< ? extends Group < ViewId > > groups )
 	{
 		// create a new tileconfiguration organizing the global optimization
-		final TileConfiguration tc = new TileConfiguration();
+		final CompressedMatches.Configuration tc = new CompressedMatches.Configuration();
 		
 		// assemble a list of all tiles and set them fixed if desired
 		final HashSet< Tile< M > > tiles = new HashSet< Tile< M > >();

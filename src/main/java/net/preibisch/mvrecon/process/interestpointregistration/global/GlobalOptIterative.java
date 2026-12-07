@@ -98,13 +98,16 @@ public class GlobalOptIterative
 		Collections.sort( views );
 
 		// add and fix tiles as defined in the GlobalOptimizationType
-		final TileConfiguration tc = GlobalOpt.addAndFixTiles( views, map, fixedViews, groups );
+		final CompressedMatches.Configuration tc = GlobalOpt.addAndFixTiles( views, map, fixedViews, groups );
 
 		if ( tc.getTiles().size() == 0 )
 		{
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): No connected tiles, cannot compute optimization." );
 			return map;
 		}
+
+		// without link removal only the fits matter, and the compressed matches give the same ones
+		final CompressedMatches compressed = ics.removesLinks() ? null : CompressedMatches.compress( tc.getTiles() );
 
 		// now perform the global optimization
 		boolean finished = false;
@@ -141,6 +144,10 @@ public class GlobalOptIterative
 						!AlignmentLog.restricted ); // verbose = one line per iteration on stdout
 
 				++iterations;
+
+				// the errors of the original matches
+				if ( compressed != null )
+					compressed.restore( tc );
 
 				if ( !AlignmentLog.restricted )
 				{

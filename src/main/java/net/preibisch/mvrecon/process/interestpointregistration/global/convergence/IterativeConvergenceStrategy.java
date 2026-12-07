@@ -40,4 +40,9 @@ public abstract class IterativeConvergenceStrategy extends ConvergenceStrategy
 	}
 
 	public abstract boolean isConverged( final TileConfiguration tc );
+
+	/**
+	 * @return false if isConverged is true whatever the errors, i.e. no link is ever removed
+	 */
+	public boolean removesLinks() { return true; }
 }
