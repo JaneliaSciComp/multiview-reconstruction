@@ -98,10 +98,8 @@ public class FusionGUI implements FusionExportInterface
 	public static int defaultFusionMethod = 0;
 	public static final String noTPSLabel = "-= None (split centers only) =-";
 	public static int defaultTPSLabel = 0;
-	// TPS midpoint landmarks: one per box of this edge length (full-resolution px), 0 = one per pair of split views.
-	// danio_1_488 held-out error: one per pair 7.7 px, 1024 6.06, 512 5.55; landmarks (and the cost of the
-	// displacement fields) grow as the boxes shrink, on dense data with the inverse of their volume
-	public static double defaultTPSBinSize = 1024;
+	// TPS midpoint landmarks: one per box of this edge length (full-resolution px), 0 = one per pair of split views
+	public static double defaultTPSBinSize = 0;
 
 	public static String[] pixelTypes1 = new String[]{ "32-bit floating point", "16-bit unsigned integer", "8-bit unsigned integer" };
 	public static int defaultPixelType = 0;

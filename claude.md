@@ -828,6 +828,15 @@ dialog; deconvolution and "Visualize Non-Rigid" still use it. TPS: no content-ba
 only the GUI noticed: BigStitcher-Spark builds the fields itself with `DisplacementFieldN5Tools.writeDisplacementFieldBlock` and
 enters at `initWithLoadedDfields`). A few large views still leave cores idle. Test `ParallelTpsInitTest`.
 
+**TPS landmarks (2026-12-10).** `getCoefficients` adds the 8 corners of an underlying view when its landmarks span less
+than `CORNER_SPAN` (50%) of it along an axis or there are fewer than 4: a sliver tile with a few landmarks on one side
+gets an ill-conditioned affine part and the TPS extrapolated by up to 57k px. `LandmarkOptions` bins the midpoints per
+split view over all partners (dialog "TPS_bin_size", Spark `--tpsMidpointBinSize`; default 0 = one per partner).
+danio_1_488, 5-fold held-out correspondence error (prototype `TpsEval`): no corners 11.1 px, corners always 7.85, at
+50% 7.68; with corners: 1024 px bins 6.06, 512 5.55, 256 4.9. Bins are not the default because landmarks, and with them
+the displacement-field cost, grow as the boxes shrink (512x512x128 on DID18: ~3.4k per view, 15 h). The bin target is
+the mean midpoint: a consensus target (each tile to the mean of all tiles in the box) was 0.1 px worse.
+
 **Intensity and flatfield of a split dataset are the unsplit views' (2026-12-03).**`IntensityAdjustments` of a split dataset (`split`,
 a `SplitViews` = new2oldSetupId, intervals, unsplit `SequenceDescription`, from any of the three split loaders) is keyed by the
 unsplit views: set by `SplittingTools` (`ofUnsplit`: the coefficients and container of the dataset it splits) and on every XML load
