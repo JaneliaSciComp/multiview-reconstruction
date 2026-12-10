@@ -23,6 +23,7 @@
 package net.preibisch.mvrecon.process.fusion.blk;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -41,6 +42,7 @@ import mpicbg.spim.data.sequence.SequenceDescription;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Interval;
+import net.imglib2.RealPoint;
 import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.algorithm.blocks.dfield.DisplacementFields.TransformedDisplacementField;
 import net.imglib2.converter.Converter;
@@ -48,6 +50,7 @@ import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.NativeType;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.Intervals;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
@@ -65,6 +68,12 @@ import net.preibisch.mvrecon.process.splitting.SplittingTools;
 
 public class SplitImgLoaderThinPlateSplineFusion
 {
+	/**
+	 * {@link #getCoefficients} adds the 8 corners of an underlying view when its landmarks span less than this
+	 * fraction of the view along any axis (or there are fewer than 4).
+	 */
+	public static final double CORNER_SPAN = 0.5;
+
 	/**
 	 * One TPS landmark, classified by category. Emitted to an optional visitor
 	 * passed to {@link #getCoefficients}, primarily for diagnostic / overlay
@@ -88,6 +97,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 		public static final String TYPE_SPLIT_CENTER = "splitCenter";
 		public static final String TYPE_MIDPOINT = "midpoint";
 		public static final String TYPE_NAIL = "nail";
+		public static final String TYPE_CORNER = "corner";
 
 		public final ViewId underlyingViewId;
 		public final ViewId donorViewId; // donor underlying view; equals underlyingViewId for non-nail records
@@ -654,7 +664,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 			final int seamSamplesPerAxis,                          // no-op here; see above
 			final int[] seamSamplesScheduleThresholds,             // no-op here; see above
 			final int[] seamSamplesScheduleValues,                 // no-op here; see above
-			final Consumer< LandmarkRecord > landmarkVisitor,      // nullable; invoked once per emitted SPLIT_CENTER/MIDPOINT landmark
+			final Consumer< LandmarkRecord > landmarkVisitor,      // nullable; invoked once per emitted SPLIT_CENTER/MIDPOINT/CORNER landmark
 			final List< DonatedNail > donatedNails )               // nullable; per-recipient list from computeCrossViewNailDonations
 	{
 		final int n = 3;
@@ -858,8 +868,65 @@ public class SplitImgLoaderThinPlateSplineFusion
 			}
 		}
 
+		// ----- Pass 4: the 8 corners of U when the landmarks bunch on one side, so that the TPS cannot extrapolate. -----
+		// A sliver at the sample's edge with a center and a few midpoints gives an ill-conditioned affine part, and the
+		// TPS extrapolates by up to tens of thousands of pixels on the far side. Corners are added when there are fewer
+		// than 4 landmarks or their bounding box spans less than CORNER_SPAN of U along any axis (danio_1_488, 2026-11-24,
+		// mean held-out correspondence error: no corners 11.1 px, corners always 7.85, at a 50% span 7.68).
+		// Each corner goes through the affine of the split view that contains it.
+		// The extent of U = the union of its split intervals (underlying-view pixel coords).
+		final double[] uMin = new double[ n ], uMax = new double[ n ];
+		Arrays.fill( uMin, Double.POSITIVE_INFINITY );
+		Arrays.fill( uMax, Double.NEGATIVE_INFINITY );
+		for ( final int splitSetupId : splitSetupIds )
+		{
+			final Interval iv = splitImgLoader.newSetupId2Interval().get( splitSetupId );
+			for ( int d = 0; d < n; ++d )
+			{
+				uMin[ d ] = Math.min( uMin[ d ], iv.min( d ) );
+				uMax[ d ] = Math.max( uMax[ d ], iv.max( d ) );
+			}
+		}
+		double span = Double.MAX_VALUE;
+		for ( int d = 0; d < n; ++d )
+		{
+			double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
+			for ( final double[] src : sourceList )
+			{
+				lo = Math.min( lo, src[ d ] );
+				hi = Math.max( hi, src[ d ] );
+			}
+			span = Math.min( span, ( hi - lo ) / ( uMax[ d ] - uMin[ d ] + 1 ) );
+		}
+		final boolean addCorners = sourceList.size() < 4 || span < CORNER_SPAN;
+		for ( int c = 0; addCorners && c < 8; ++c )
+		{
+			final double[] corner = new double[ n ];
+			for ( int d = 0; d < n; ++d )
+				corner[ d ] = ( ( c >> d ) & 1 ) == 0 ? uMin[ d ] : uMax[ d ];
+
+			// split views tile U, so one contains the corner
+			int owner = splitSetupIds.get( 0 );
+			for ( final int splitSetupId : splitSetupIds )
+				if ( Intervals.contains( splitImgLoader.newSetupId2Interval().get( splitSetupId ), new RealPoint( corner ) ) )
+				{
+					owner = splitSetupId;
+					break;
+				}
+			final double[] splitTranslation = splitTranslationByLocalSetupId.get( owner );
+			final double[] local = new double[ n ], target = new double[ n ];
+			for ( int d = 0; d < n; ++d )
+				local[ d ] = corner[ d ] - splitTranslation[ d ];
+			modelByLocalSplitSetupId.get( owner ).apply( local, target );
+
+			sourceList.add( corner );
+			targetList.add( target );
+			if ( landmarkVisitor != null )
+				landmarkVisitor.accept( new LandmarkRecord( underlyingViewId, LandmarkRecord.TYPE_CORNER, corner.clone(), target.clone() ) );
+		}
+
 		// Consolidated per-underlying-view landmark summary: always print, with explicit counts
-		// for all three landmark categories. Makes it obvious from the log whether nails were
+		// for all landmark categories. Makes it obvious from the log whether nails were
 		// added (and how many), rather than silently omitting the line when count is zero.
 		final StringBuilder sb = new StringBuilder( "[TPS] " ).append( Group.pvid( underlyingViewId ) )
 				.append( " landmarks: " ).append( splitSetupIds.size() ).append( " centers" );
@@ -868,6 +935,8 @@ public class SplitImgLoaderThinPlateSplineFusion
 					.append( correspondenceLabel ).append( "', minN=" ).append( minNumCorrespondences ).append( ")" );
 		if ( donatedNails != null )
 			sb.append( " + " ).append( nailCount ).append( " cross-view nail donations" );
+		if ( addCorners )
+			sb.append( String.format( " + 8 corners (landmarks span %.0f%% of the view)", 100 * Math.max( 0, span ) ) );
 		IOFunctions.println( sb.toString() );
 
 		// Pack lists into the [n][N] layout expected by Landmarks.
