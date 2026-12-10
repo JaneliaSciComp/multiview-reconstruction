@@ -384,6 +384,45 @@ public class SplitImgLoaderThinPlateSplineFusion
 			final Consumer< LandmarkRecord > landmarkVisitor,  // nullable; invoked once per emitted landmark
 			final double downsampling )                        // Double.NaN = none; fusionInterval must be downsampled the same way
 	{
+		return init( converter, splitImgLoader, splitViewIdsInput, splitViewRegistrations,
+				splitViewDescriptions, fusionType, intervalExpansion, anisotropyFactor,
+				interpolationMethod, fusionMap, intensityAdjustmentCoefficients, fusionInterval,
+				type, blockSize, viewInterestPoints, correspondenceLabel, minNumCorrespondences,
+				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis,
+				seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor, downsampling,
+				LandmarkOptions.defaults() );
+	}
+
+	/**
+	 * As above, with the midpoint rules of {@code landmarkOptions} (see {@link LandmarkOptions}).
+	 */
+	public static < T extends RealType< T > & NativeType< T > > BlockSupplier< T > init(
+			final Converter< FloatType, T > converter,
+			final SplitViewerImgLoader splitImgLoader,
+			final Collection< ? extends ViewId > splitViewIdsInput,
+			final Map< ViewId, ViewRegistration > splitViewRegistrations, // raw registrations; anisotropy is applied internally via getCoefficients(anisotropyFactor, ...)
+			final Map< ViewId, ? extends BasicViewDescription< ? > > splitViewDescriptions,
+			final FusionGUI.FusionType fusionType,
+			final int intervalExpansion,
+			final double anisotropyFactor,
+			final int interpolationMethod,
+			final Map< Integer, Integer > fusionMap, // old setupId > new setupId for fusion order, only makes sense with FusionType.FIRST_LOW or FusionType.FIRST_HIGH
+			final Map< ViewId, Coefficients > intensityAdjustmentCoefficients, // from underlying viewids
+			final Interval fusionInterval,  // already adjusted for anisotropy???
+			final T type,
+			final int[] blockSize,
+			final ViewInterestPoints viewInterestPoints, // nullable: when non-null + label non-null, append cross-view midpoint landmarks
+			final String correspondenceLabel,            // nullable
+			final int minNumCorrespondences,             // ignored when label/vip is null
+			final boolean anchorOverlapCorners,          // when true, add corner-anchor landmarks (requires non-null vip+label)
+			final double cornerCoverageRadius,           // render-space radius; 0 = nail every candidate, larger = only nail far-from-CoM corners
+			final int seamSamplesPerAxis,                // surface samples per axis fallback; 2 = corners only
+			final int[] seamSamplesScheduleThresholds,   // nullable; sorted ascending. Per-split: count <= thresholds[i] -> values[i]
+			final int[] seamSamplesScheduleValues,       // nullable; parallel to thresholds; fallback = seamSamplesPerAxis
+			final Consumer< LandmarkRecord > landmarkVisitor,
+			final double downsampling,
+			final LandmarkOptions landmarkOptions )
+	{
 		// assemble all underlying viewIds (which will expand the list of splitViews to all the underlying viewids consist of)
 		final List< ViewId > underlyingViewIds = underlyingViewIds( splitViewIdsInput, splitImgLoader.new2oldSetupId() );
 		final Map<Integer, List<Integer>> old2newSetupId = old2newSetupId( splitImgLoader.new2oldSetupId() );
@@ -421,7 +460,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 					viewInterestPoints, correspondenceLabel, minNumCorrespondences,
 					anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis,
 					seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor,
-					nailDonations.get( underlyingViewId ) );
+					nailDonations.get( underlyingViewId ), landmarkOptions );
 			underlyingViewLandmarks.put( underlyingViewId, landmarks );
 		}
 
