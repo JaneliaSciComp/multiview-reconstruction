@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.DoubleSummaryStatistics;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -72,10 +71,10 @@ import net.preibisch.mvrecon.process.splitting.SplittingTools;
 public class SplitImgLoaderThinPlateSplineFusion
 {
 	/**
-	 * {@link #getCoefficients} adds the 8 corners of an underlying view when there are fewer than 4 landmarks or they
-	 * span less than this fraction of the view along any axis; otherwise the TPS extrapolates on the far side.
+	 * {@link #getCoefficients} adds the 8 corners of an underlying view when it has fewer landmarks than this; otherwise
+	 * a few landmarks on one side of the view make the TPS extrapolate on the far side.
 	 */
-	public static final double CORNER_SPAN = 0.5;
+	public static final int CORNER_MIN_LANDMARKS = 12;
 
 	/**
 	 * How {@link #getCoefficients} turns correspondences into midpoint landmarks. No binning: one landmark per
@@ -1026,18 +1025,12 @@ public class SplitImgLoaderThinPlateSplineFusion
 			}
 		}
 
-		// ----- Pass 4: the 8 corners of U when the landmarks bunch on one side (see CORNER_SPAN). -----
+		// ----- Pass 4: the 8 corners of U when it has few landmarks (see CORNER_MIN_LANDMARKS). -----
 		// U = the union of its split intervals (underlying-view pixel coords); each corner goes through the affine of
 		// the split view that contains it.
 		final Interval u = splitSetupIds.stream().map( id -> (Interval) splitImgLoader.newSetupId2Interval().get( id ) ).reduce( Intervals::union ).get();
-		double span = Double.MAX_VALUE;
-		for ( int d = 0; d < n; ++d )
-		{
-			final int dim = d;
-			final DoubleSummaryStatistics extent = sourceList.stream().mapToDouble( src -> src[ dim ] ).summaryStatistics();
-			span = Math.min( span, ( extent.getMax() - extent.getMin() ) / u.dimension( d ) );
-		}
-		final boolean addCorners = sourceList.size() < 4 || span < CORNER_SPAN;
+		final int numLandmarks = sourceList.size();
+		final boolean addCorners = numLandmarks < CORNER_MIN_LANDMARKS;
 		for ( int c = 0; addCorners && c < 8; ++c )
 		{
 			final double[] corner = new double[ n ];
@@ -1072,7 +1065,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 		if ( donatedNails != null )
 			sb.append( " + " ).append( nailCount ).append( " cross-view nail donations" );
 		if ( addCorners )
-			sb.append( String.format( " + 8 corners (landmarks span %.0f%% of the view)", 100 * span ) );
+			sb.append( " + 8 corners (" ).append( numLandmarks ).append( " < " ).append( CORNER_MIN_LANDMARKS ).append( " landmarks)" );
 		IOFunctions.println( sb.toString() );
 
 		// Pack lists into the [n][N] layout expected by Landmarks.
