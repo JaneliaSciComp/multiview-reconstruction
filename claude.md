@@ -828,6 +828,19 @@ dialog; deconvolution and "Visualize Non-Rigid" still use it. TPS: no content-ba
 only the GUI noticed: BigStitcher-Spark builds the fields itself with `DisplacementFieldN5Tools.writeDisplacementFieldBlock` and
 enters at `initWithLoadedDfields`). A few large views still leave cores idle. Test `ParallelTpsInitTest`.
 
+**TPS landmarks (2026-12-10).** `getCoefficients` adds the 8 corners of an underlying view (each through the affine of
+the split view that contains it) when it has fewer than `CORNER_MIN_LANDMARKS` (12) landmarks. Master adds none and fails
+on a view with fewer than 4 (`fitAffineTransform`: 280 of 600 tiles of the danio standard split); a few landmarks on one
+side give the TPS an ill-conditioned affine part (danio: a tile with 4 extrapolated by 57k px; DID18 per pair: 7 tiles
+with exactly 8 by 2-14k px). A rule on the landmarks' span (< 50% of the view along an axis) was replaced on 2026-12-11:
+a count of 8-20 scored 0.2 px better on danio, and on DID18 with bins the tiles only the span rule caught stayed within
+44 px. When reproducing the fusion, fit the TPS render -> source as it does: source -> target is singular for duplicate
+sources (split views overlap) and gave false alarms. `LandmarkOptions` bins the midpoints per split view over all
+partners (dialog "TPS_bin_size", Spark `--tpsMidpointBinSize`; default 0 = one per partner); danio 5-fold held-out error
+(prototype `TpsEval`) 512 px bins 5.4 vs 8.0 px per partner. Bins are not the default because landmarks, and with them
+the displacement-field cost, grow as the boxes shrink (512x512x128 on DID18: ~3.4k per view, 15 h). The bin target is
+the mean midpoint: a consensus target (each tile to the mean of all tiles in the box) was 0.1 px worse.
+
 **Intensity and flatfield of a split dataset are the unsplit views' (2026-12-03).**`IntensityAdjustments` of a split dataset (`split`,
 a `SplitViews` = new2oldSetupId, intervals, unsplit `SequenceDescription`, from any of the three split loaders) is keyed by the
 unsplit views: set by `SplittingTools` (`ofUnsplit`: the coefficients and container of the dataset it splits) and on every XML load

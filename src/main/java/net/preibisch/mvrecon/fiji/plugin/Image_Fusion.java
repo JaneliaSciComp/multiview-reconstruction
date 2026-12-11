@@ -207,7 +207,10 @@ public class Image_Fusion implements PlugIn
 			{
 				ActionHistoryRecorder.put( params, "fusionMethod", "THIN_PLATE_SPLINE" );
 				if ( fusion.getTPSLabel() != null )
+				{
 					ActionHistoryRecorder.put( params, "tpsCorrespondenceLabel", fusion.getTPSLabel() );
+					ActionHistoryRecorder.put( params, "tpsMidpointBinSize", fusion.getTPSBinSize() );
+				}
 			}
 			// pull exporter-specific params (n5Path, storage, blockSize, compression, …)
 			ActionHistoryRecorder.mergeSafe( params, exporter::describeParameters );
@@ -258,7 +261,9 @@ public class Image_Fusion implements PlugIn
 						fusion.getTPSLabel(),
 						tpsMinNumCorrespondences,
 						false, 0.0, 2, null, null, null,
-						fusion.getDownsampling() );
+						fusion.getDownsampling(),
+						new SplitImgLoaderThinPlateSplineFusion.LandmarkOptions( fusion.getTPSBinSize(),
+								SplitImgLoaderThinPlateSplineFusion.LandmarkOptions.DEFAULT_MIN_PER_BIN ) );
 			}
 			else
 			{

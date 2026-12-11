@@ -413,7 +413,7 @@ public class ActionToSparkCli
 		);
 		createContainer.requiresNonRigid = false;
 		fusion.add( createContainer );
-		// fusionMethod (-fm THIN_PLATE_SPLINE) and tpsCorrespondenceLabel are recorded by Image_Fusion
+		// fusionMethod (-fm THIN_PLATE_SPLINE), tpsCorrespondenceLabel and tpsMidpointBinSize are recorded by Image_Fusion
 		// when TPS fusion of a split dataset was chosen; overlapExpansion (-oe) is never recorded
 		// (Spark's TPS default, 50, is what the GUI uses).
 		final Recipe fusionRun = new Recipe(
@@ -424,6 +424,7 @@ public class ActionToSparkCli
 				new String[]{ "fusionMethod", "-fm" },
 				new String[]{ "overlapExpansion", "-oe" },
 				new String[]{ "tpsCorrespondenceLabel", "--tpsCorrespondenceLabel" },
+				new String[]{ "tpsMidpointBinSize", "--tpsMidpointBinSize" },
 				new String[]{ "blockScale", "--blockScale" },
 				new String[]{ "channelId", "--channelId" },
 				new String[]{ "timepointId", "--timepointId" }

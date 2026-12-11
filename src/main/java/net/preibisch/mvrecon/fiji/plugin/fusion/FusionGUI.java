@@ -98,6 +98,8 @@ public class FusionGUI implements FusionExportInterface
 	public static int defaultFusionMethod = 0;
 	public static final String noTPSLabel = "-= None (split centers only) =-";
 	public static int defaultTPSLabel = 0;
+	// TPS midpoint landmarks: one per box of this edge length (full-resolution px), 0 = one per pair of split views
+	public static double defaultTPSBinSize = 0;
 
 	public static String[] pixelTypes1 = new String[]{ "32-bit floating point", "16-bit unsigned integer", "8-bit unsigned integer" };
 	public static int defaultPixelType = 0;
@@ -139,6 +141,7 @@ public class FusionGUI implements FusionExportInterface
 
 	protected int fusionMethod = 0;
 	protected String tpsLabel = null;
+	protected double tpsBinSize = 0;
 
 	static
 	{
@@ -231,6 +234,8 @@ public class FusionGUI implements FusionExportInterface
 	public boolean useTPS() { return fusionMethod == 1; }
 	/** interest point label whose correspondences add landmarks to the TPS, null = split centers only */
 	public String getTPSLabel() { return tpsLabel; }
+	/** edge length of the boxes that bin the TPS correspondences (full-resolution px), 0 = one landmark per pair of split views */
+	public double getTPSBinSize() { return tpsBinSize; }
 
 	@Override
 	public double getDownsampling(){ return downsampling; }
@@ -384,6 +389,7 @@ public class FusionGUI implements FusionExportInterface
 				defaultTPSLabel = 0;
 
 			gd.addChoice( "TPS_correspondences (landmarks between split views)", tpsLabels, tpsLabels[ defaultTPSLabel ] );
+			gd.addNumericField( "TPS_bin_size (px, 0 = one landmark per split view pair)", defaultTPSBinSize, 0 );
 		}
 		else
 		{
@@ -480,11 +486,18 @@ public class FusionGUI implements FusionExportInterface
 			fusionMethod = defaultFusionMethod = gd.getNextChoiceIndex();
 			final int labelIndex = defaultTPSLabel = gd.getNextChoiceIndex();
 			tpsLabel = labelIndex == 0 ? null : tpsLabels[ labelIndex ];
+			tpsBinSize = defaultTPSBinSize = gd.getNextNumber();
+			if ( !( tpsBinSize >= 0 ) )
+			{
+				IOFunctions.println( "TPS bin size must be >= 0 (0 = one landmark per split view pair), stopping." );
+				return false;
+			}
 		}
 		else
 		{
 			fusionMethod = 0;
 			tpsLabel = null;
+			tpsBinSize = 0;
 		}
 
 		if ( useTPS() && ( getFusionType() == FusionType.AVG_CONTENT || getFusionType() == FusionType.AVG_BLEND_CONTENT ) )
@@ -550,7 +563,11 @@ public class FusionGUI implements FusionExportInterface
 
 		IOFunctions.println( "Fusion method: " + fusionMethods[ fusionMethod ] );
 		if ( useTPS() )
+		{
 			IOFunctions.println( "TPS correspondences: " + ( tpsLabel == null ? "none (split centers only)" : tpsLabel ) );
+			if ( tpsLabel != null )
+				IOFunctions.println( "TPS bin size: " + ( tpsBinSize > 0 ? tpsBinSize + " px" : "none (one landmark per split view pair)" ) );
+		}
 
 		return true;
 	}
