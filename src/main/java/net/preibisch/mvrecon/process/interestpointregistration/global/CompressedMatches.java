@@ -54,8 +54,9 @@ import net.preibisch.mvrecon.Threads;
 
 /**
  * Replaces the point matches between two tiles by 2(2d+1) (14 in 3d) that give every fit of the global optimization the same
- * model, so that an iteration costs the number of pairs instead of the number of matches. Only for a solve that never looks
- * at the distances of single matches (no link removal); {@link #restore} puts the matches back for the errors.
+ * model, so that an iteration costs the number of pairs instead of the number of matches. {@link #restore} puts the original
+ * matches back for everything that looks at the distances of single matches (the errors, link removal), and
+ * {@link #replaceAgain} replaces them again for the next solve, without the pairs whose link was removed.
  * <p>
  * mpicbg's fits see the matches of a tile only through sums up to second order of p1.l and p2.w, and p2.w is the partner
  * tile's model applied to p2.l, so per pair the sums over z = (p1.l, p2.l) are all a fit needs: affine and translation
@@ -76,13 +77,16 @@ import net.preibisch.mvrecon.Threads;
 public class CompressedMatches
 {
 	private final ArrayList< Tile< ? > > tiles;
-	private final ArrayList< ArrayList< PointMatch > > original;
-	private boolean restored = false;
+	private final List< int[] > pairTiles; // the indices of the two tiles of each pair
+	private final List< PointMatch[][] > compressed; // the compressed matches of each pair, for its first and its second tile
+	private final ArrayList< ArrayList< PointMatch > > original = new ArrayList<>();
+	private boolean replaced = false;
 
-	private CompressedMatches( final ArrayList< Tile< ? > > tiles, final ArrayList< ArrayList< PointMatch > > original )
+	private CompressedMatches( final ArrayList< Tile< ? > > tiles, final List< int[] > pairTiles, final List< PointMatch[][] > compressed )
 	{
 		this.tiles = tiles;
-		this.original = original;
+		this.pairTiles = pairTiles;
+		this.compressed = compressed;
 	}
 
 	/**
@@ -186,45 +190,28 @@ public class CompressedMatches
 		final double beta = 2.0 * maxN;
 		final List< PointMatch[][] > compressed = parallel( pairs.size(), p -> compress( pairs.get( p ), beta ) );
 
-		final ArrayList< ArrayList< PointMatch > > replaced = new ArrayList<>();
-		for ( int i = 0; i < tiles.size(); ++i )
-			replaced.add( new ArrayList<>() );
-
-		for ( int p = 0; p < pairs.size(); ++p )
-		{
-			replaced.get( pairTiles.get( p )[ 0 ] ).addAll( Arrays.asList( compressed.get( p )[ 0 ] ) );
-			replaced.get( pairTiles.get( p )[ 1 ] ).addAll( Arrays.asList( compressed.get( p )[ 1 ] ) );
-		}
-
-		final ArrayList< ArrayList< PointMatch > > original = new ArrayList<>( parallel( tiles.size(), i ->
-		{
-			final Tile< ? > tile = tiles.get( i );
-			final ArrayList< PointMatch > matches = new ArrayList<>( tile.getMatches() );
-			tile.getMatches().clear();
-			tile.getMatches().addAll( replaced.get( i ) );
-			tile.apply();
-			return matches;
-		} ) );
+		final CompressedMatches result = new CompressedMatches( tiles, pairTiles, compressed );
+		result.replaceAgain();
 
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Replaced " + numMatches + " matches of " +
 				pairs.size() + " pairs of tiles by " + numCompressed + " with the same sums (same fits) in " +
 				( System.currentTimeMillis() - t0 ) + " ms." );
 
-		return new CompressedMatches( tiles, original );
+		return result;
 	}
 
 	/**
 	 * Puts the original matches back, applies the models to them and updates the errors of the configuration. Does nothing
-	 * the second time.
+	 * if they are back already.
 	 *
 	 * @param tc - the configuration of the tiles
 	 */
 	public void restore( final Configuration tc )
 	{
-		if ( restored )
+		if ( !replaced )
 			return;
 
-		restored = true;
+		replaced = false;
 
 		parallel( tiles.size(), i ->
 		{
@@ -237,6 +224,43 @@ public class CompressedMatches
 
 		original.clear();
 		tc.updateErrors();
+	}
+
+	/**
+	 * Replaces the matches of the tiles by the compressed ones again after {@link #restore}, without the pairs whose tiles are
+	 * no longer connected (a link removed in between; beta stays valid for the pairs that are left). Does nothing if they are
+	 * replaced already.
+	 */
+	public void replaceAgain()
+	{
+		if ( replaced )
+			return;
+
+		replaced = true;
+
+		final ArrayList< ArrayList< PointMatch > > matches = new ArrayList<>();
+		for ( int i = 0; i < tiles.size(); ++i )
+			matches.add( new ArrayList<>() );
+
+		for ( int p = 0; p < pairTiles.size(); ++p )
+		{
+			final int i = pairTiles.get( p )[ 0 ], j = pairTiles.get( p )[ 1 ];
+			if ( tiles.get( i ).getConnectedTiles().contains( tiles.get( j ) ) )
+			{
+				matches.get( i ).addAll( Arrays.asList( compressed.get( p )[ 0 ] ) );
+				matches.get( j ).addAll( Arrays.asList( compressed.get( p )[ 1 ] ) );
+			}
+		}
+
+		original.addAll( parallel( tiles.size(), i ->
+		{
+			final Tile< ? > tile = tiles.get( i );
+			final ArrayList< PointMatch > before = new ArrayList<>( tile.getMatches() );
+			tile.getMatches().clear();
+			tile.getMatches().addAll( matches.get( i ) );
+			tile.apply();
+			return before;
+		} ) );
 	}
 
 	/**

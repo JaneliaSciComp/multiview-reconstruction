@@ -558,11 +558,13 @@ else // both present in different sets
 **Why it was hard to spot**: every other branch of the conditional correctly added the pair. The merge branch was the only one that didn't, and the bug only manifested when a pair connected previously-disconnected groups.
 
 ### Compressed Point Matches in the Global Optimization (2026-12-07, branch `solver-compressed-matches`)
-`global.CompressedMatches`: before a solve without link removal (`GlobalOpt` always; `GlobalOptIterative` / the first round
-of `GlobalOptTwoRound` when `IterativeConvergenceStrategy.removesLinks()` is false, i.e. both thresholds `Double.MAX_VALUE`:
-ONE/TWO_ROUND_SIMPLE) the matches of every pair of tiles are replaced by 14 (2(2d+1)) that give every fit the same model, and
-`restore( tc )` puts the originals back before the errors are printed (`CompressedMatches.Configuration` exposes
-`updateErrors`). In memory only, nothing is written; no flag. Why 14 and negative weights: mpicbg's `RigidModel3D.fit`
+`global.CompressedMatches`: before every solve of `GlobalOpt` and `GlobalOptIterative` (so also both rounds of
+`GlobalOptTwoRound`) the matches of every pair of tiles are replaced by 14 (2(2d+1)) that give every fit the same model, and
+`restore( tc )` puts the originals back after each solve, for the errors and the link removal, which look at the distances of
+single matches (`CompressedMatches.Configuration` exposes `updateErrors`). With link removal, `replaceAgain()` swaps the
+compressed matches back in before the next solve, without the pairs whose tiles are no longer connected (no recompression:
+beta stays valid when pairs go). In memory only, nothing is written; no flag. Until 2026-12-15 only solves without link
+removal were compressed (an `IterativeConvergenceStrategy.removesLinks()` decided it, removed again). Why 14 and negative weights: mpicbg's `RigidModel3D.fit`
 weights its cross-covariance by w^2 (both sides times w), affine/translation by w; a simplex of 2d+1 vertices around the
 pair's centroid with two matches per vertex (u1 + u2 = n w / 7, u1^2 + u2^2 = beta w times that, one weight negative) matches
 the w sums exactly and the w^2 sums times one global beta = 2 max n (the rotation does not see it). 7 equal positive weights
@@ -576,7 +578,8 @@ iterations the mean distance is that of the compressed matches (2.40 vs 2.26 px 
 may come at another iteration; the fits are the same. Benchmark (432 tiles, 1,080 pairs x 5,000, 8 threads, 300 iterations):
 257 -> 7.8 ms per iteration, compression 1.1 s; at equal iterations compressed vs original 0.41 px apart, two compressed
 runs (tile order is shuffled) 0.71 px. DID18 solve0 (55.8 M matches, 1,539 iterations, 33 min) is the production baseline.
-Test `CompressedMatchesTest` (fits of five models identical on partners with different counts and weights, restore, GlobalOpt).
+Test `CompressedMatchesTest` (fits of five models identical on partners with different counts and weights, restore, GlobalOpt;
+GlobalOptIterative with one wrong link: removed, and the result is the fit of the remaining original matches).
 
 ### Lesson: Overlap Fast Path Ignored the Registration Type (2026-11-02)
 `Interest_Point_Registration.identifySubsets` has a fast path for `SimpleBoundingBoxOverlap` (commit f95db0765, 2026-02-23)

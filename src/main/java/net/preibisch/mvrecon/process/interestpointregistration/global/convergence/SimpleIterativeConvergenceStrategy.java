@@ -56,9 +56,6 @@ public class SimpleIterativeConvergenceStrategy extends IterativeConvergenceStra
 	}
 
 	@Override
-	public boolean removesLinks() { return relativeThreshold != Double.MAX_VALUE || absoluteThreshold != Double.MAX_VALUE; }
-
-	@Override
 	public boolean isConverged( TileConfiguration tc )
 	{
 		double avgErr = tc.getError();

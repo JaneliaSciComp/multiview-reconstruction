@@ -23,10 +23,8 @@
 package net.preibisch.mvrecon.process.interestpointregistration.global;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -50,8 +48,10 @@ import mpicbg.models.SimilarityModel3D;
 import mpicbg.models.Tile;
 import mpicbg.models.TranslationModel3D;
 import mpicbg.spim.data.sequence.ViewId;
+import net.imglib2.util.Pair;
 import net.preibisch.mvrecon.process.interestpointregistration.global.convergence.ConvergenceStrategy;
 import net.preibisch.mvrecon.process.interestpointregistration.global.convergence.SimpleIterativeConvergenceStrategy;
+import net.preibisch.mvrecon.process.interestpointregistration.global.linkremoval.MaxErrorLinkRemoval;
 import net.preibisch.mvrecon.process.interestpointregistration.global.pointmatchcreating.PointMatchCreator;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
@@ -180,9 +180,64 @@ public class CompressedMatchesTest
 		connect( c, d, cd );
 		assertNull( CompressedMatches.compress( Arrays.asList( c, d ) ) );
 		assertEquals( 500, c.getMatches().size() );
+	}
 
-		assertFalse( new SimpleIterativeConvergenceStrategy( Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE ).removesLinks() );
-		assertTrue( new SimpleIterativeConvergenceStrategy( Double.MAX_VALUE, 3.5, 7.0 ).removesLinks() );
+	/**
+	 * GlobalOptIterative with link removal: the link with wrong matches is removed (decided on the original matches), and the
+	 * next solve, on the compressed matches without that pair, gives the fit of the remaining original matches
+	 */
+	@Test
+	public void linkRemovalSeesTheOriginalMatches() throws Exception
+	{
+		final Random rnd = new Random( 5 );
+		final ViewId v0 = new ViewId( 0, 0 ), v1 = new ViewId( 0, 1 ), v2 = new ViewId( 0, 2 ), v3 = new ViewId( 0, 3 );
+		final ArrayList< PointMatch > m20 = matches( rnd, 2000, 1.0 ), m21 = matches( rnd, 150, 1.0 ), m23 = matches( rnd, 500, 1.0 );
+		for ( final PointMatch m : m23 )
+			m.getP2().getL()[ 0 ] += 200; // wrong
+		final ArrayList< PointMatch > m30 = new ArrayList<>(); // two fixed views, consistent
+		for ( final PointMatch m : matches( rnd, 500, 1.0 ) )
+			m30.add( new PointMatch( new Point( m.getP1().getL().clone() ), new Point( m.getP1().getL().clone() ), 1.0 ) );
+
+		final ArrayList< PointMatch > good = new ArrayList<>( m20 );
+		good.addAll( m21 );
+		final double[] expected = fit( models.get( 3 ), good );
+
+		final PointMatchCreator pmc = new PointMatchCreator()
+		{
+			@Override
+			public HashSet< ViewId > getAllViews() { return new HashSet<>( Arrays.asList( v0, v1, v2, v3 ) ); }
+
+			@Override
+			public < M extends Model< M > > void assignWeights( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews ) {}
+
+			@Override
+			public < M extends Model< M > > void assignPointMatches( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews )
+			{
+				connect( tileMap.get( v2 ), tileMap.get( v0 ), m20 );
+				connect( tileMap.get( v2 ), tileMap.get( v1 ), m21 );
+				connect( tileMap.get( v2 ), tileMap.get( v3 ), m23 );
+				connect( tileMap.get( v3 ), tileMap.get( v0 ), m30 );
+			}
+		};
+
+		final ArrayList< Pair< Group< ViewId >, Group< ViewId > > > removed = new ArrayList<>();
+		final HashMap< ViewId, Tile< InterpolatedAffineModel3D< RigidModel3D, TranslationModel3D > > > tiles = GlobalOptIterative.computeTiles(
+				new InterpolatedAffineModel3D<>( new RigidModel3D(), new TranslationModel3D(), 0.1 ),
+				false, pmc, new SimpleIterativeConvergenceStrategy( 0.0, 300, 50, 2.0, 20.0 ), new MaxErrorLinkRemoval(), removed,
+				Arrays.asList( v0, v1, v3 ), new ArrayList<>(), false );
+
+		assertEquals( 1, removed.size() );
+		assertEquals( new HashSet<>( Arrays.asList( v2, v3 ) ), new HashSet<>( Arrays.asList(
+				removed.get( 0 ).getA().iterator().next(), removed.get( 0 ).getB().iterator().next() ) ) );
+
+		final double[] actual = new double[ 12 ];
+		tiles.get( v2 ).getModel().toArray( actual );
+		for ( int k = 0; k < 12; ++k )
+			assertEquals( expected[ k ], actual[ k ], tolerance( expected[ k ] ), "entry " + k );
+
+		// the original matches are back, without the removed link
+		assertEquals( 2150, tiles.get( v2 ).getMatches().size() );
+		assertEquals( 500, tiles.get( v3 ).getMatches().size() );
 	}
 
 	/** GlobalOpt with two fixed views and one free one: the result is one fit of all its original matches */

@@ -106,8 +106,9 @@ public class GlobalOptIterative
 			return map;
 		}
 
-		// without link removal only the fits matter, and the compressed matches give the same ones
-		final CompressedMatches compressed = ics.removesLinks() ? null : CompressedMatches.compress( tc.getTiles() );
+		// the solves only need the fits, and the compressed matches give the same ones; the errors and the link removal
+		// in between look at the original matches
+		final CompressedMatches compressed = CompressedMatches.compress( tc.getTiles() );
 
 		// now perform the global optimization
 		boolean finished = false;
@@ -117,6 +118,10 @@ public class GlobalOptIterative
 		{
 			try 
 			{
+				// without the pairs whose link was removed in the last round
+				if ( compressed != null )
+					compressed.replaceAgain();
+
 				if ( preAlign )
 				{
 					final int unaligned = tc.preAlign().size();
