@@ -38,6 +38,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.nio.file.Paths;
 import java.util.Date;
 import java.util.regex.Pattern;
 
@@ -749,7 +750,8 @@ public class URITools
 		{
 			try
 			{
-				return new File( uri ).toString();
+				// not new File( uri ): it refuses a host, Paths.get turns file://server/share/x into \\server\share\x on Windows (UNC)
+				return Paths.get( uri ).toString();
 			}
 			catch (Exception e)
 			{
