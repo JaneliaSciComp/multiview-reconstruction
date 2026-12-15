@@ -34,6 +34,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -43,6 +44,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
@@ -51,6 +53,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+import java.util.function.IntUnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -61,6 +65,7 @@ import com.google.gson.JsonParser;
 import org.janelia.saalfeldlab.n5.DataBlock;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.DatasetAttributes;
+import org.janelia.saalfeldlab.n5.DoubleArrayDataBlock;
 import org.janelia.saalfeldlab.n5.FloatArrayDataBlock;
 import org.janelia.saalfeldlab.n5.IntArrayDataBlock;
 import org.janelia.saalfeldlab.n5.KeyValueAccess;
@@ -96,6 +101,7 @@ import util.URITools;
  * &lt;label&gt;/tp&lt;T&gt;/gK/corr     INT32   [3, M]   own detection, partner detection, consensus set; per setup, grouped by partner
  * &lt;label&gt;/tp&lt;T&gt;/gK/entries  INT64   [6, E]   setup, kind (0 plain, 1 filtered), points offset, point count, corr offset, corr count
  * &lt;label&gt;/tp&lt;T&gt;/gK/partners INT64   [6, P]   setup, partner tp, partner setup, partner label (index into the group attribute partnerLabels), offset, count
+ * &lt;label&gt;/tp&lt;T&gt;/gK/moments  FLOAT64 [28, P] per partner row the {@link MatchMoments} of its correspondences (local coordinates), NaN = unknown
  * staging/*.stage                         one file per Spark task, folded in by the next commit
  * </pre>
  *
@@ -106,6 +112,11 @@ import util.URITools;
  * compaction: the cost of a commit is the size of the (label, timepoint), never the size of the dataset.
  *
  * Each (view, label) owns its correspondence list, as in the N5 layout before: a symmetric match is stored in both lists.
+ * A commit also writes the moments of every entry's correspondences per partner (count, mean and scatter of the matched
+ * positions), computed when the entry's points or correspondences changed, a partner's points changed in the same commit,
+ * or the old generation had none (copied otherwise); a solve can use them instead of the correspondences. A partner whose
+ * points the store cannot read (a filtered label) gets NaN. Moments of an entry whose partner's points change in a later
+ * commit of another group are stale until the entry is committed again (as its correspondences are).
  *
  * Saves stay in memory during a batch ({@link #beginBatch()}, the driver's XML save) and are made durable by
  * {@link #commit()}; outside a batch every save writes a staging file (Spark executors never commit). Readers look in the
@@ -157,6 +168,7 @@ public class InterestPointsZarrStore
 	static final String CORR = "corr";
 	static final String ENTRIES = "entries";
 	static final String PARTNERS = "partners";
+	static final String MOMENTS = "moments";
 	static final String LOCK = "commit.lock";
 
 	static final int ENTRY_COLUMNS = 6;
@@ -263,8 +275,8 @@ public class InterestPointsZarrStore
 	/** One partner of an entry in a staging file: how many of the entry's rows belong to it (rows are grouped by partner). */
 	record PartnerCount( Key partner, int count ) {}
 
-	/** One partner of an entry in the arrays: where its rows are in {@code corr}. */
-	record PartnerRow( Key partner, long offset, int count ) {}
+	/** One partner of an entry in the arrays: where its rows are in {@code corr}, and their {@link MatchMoments#toRow()} (null = unknown). */
+	record PartnerRow( Key partner, long offset, int count, double[] moments ) {}
 
 	/** One setup of a group in the arrays. */
 	record Entry( int kind, long pointsOffset, int pointCount, long corrOffset, int corrCount, List< PartnerRow > partners ) {}
@@ -514,11 +526,13 @@ public class InterestPointsZarrStore
 				partnerLabels.add( label.getAsString() );
 
 		final long[] partnerRows = readLongs( n5, data + "/" + PARTNERS, PARTNER_COLUMNS );
+		final double[] momentRows = n5.datasetExists( data + "/" + MOMENTS ) ? readDoubles( n5, data + "/" + MOMENTS, MatchMoments.ROW ) : null; // none before 2026-12
 		final Map< Integer, List< PartnerRow > > partners = new HashMap<>();
-		for ( int row = 0; row < partnerRows.length; row += PARTNER_COLUMNS )
+		for ( int row = 0, r = 0; row < partnerRows.length; row += PARTNER_COLUMNS, ++r )
 		{
 			final Key partner = new Key( (int) partnerRows[ row + 1 ], (int) partnerRows[ row + 2 ], partnerLabels.get( (int) partnerRows[ row + 3 ] ) );
-			partners.computeIfAbsent( (int) partnerRows[ row ], setup -> new ArrayList<>() ).add( new PartnerRow( partner, partnerRows[ row + 4 ], (int) partnerRows[ row + 5 ] ) );
+			final double[] moments = momentRows == null || Double.isNaN( momentRows[ r * MatchMoments.ROW ] ) ? null : Arrays.copyOfRange( momentRows, r * MatchMoments.ROW, ( r + 1 ) * MatchMoments.ROW );
+			partners.computeIfAbsent( (int) partnerRows[ row ], setup -> new ArrayList<>() ).add( new PartnerRow( partner, partnerRows[ row + 4 ], (int) partnerRows[ row + 5 ], moments ) );
 		}
 
 		final long[] entryRows = readLongs( n5, data + "/" + ENTRIES, ENTRY_COLUMNS );
@@ -1236,6 +1250,37 @@ public class InterestPointsZarrStore
 		return Key.of( correspondence.getCorrespondingViewId(), correspondence.getCorrespodingLabel() );
 	}
 
+	/**
+	 * @return the moments of the committed correspondences of an entry per partner (local coordinates of both views), see
+	 *         {@link MatchMoments}; null if the entry has staged changes or is not in the arrays, or if a partner has none
+	 *         (a filtered label, a generation written before the moments existed)
+	 */
+	public Map< Key, MatchMoments > moments( final Key key )
+	{
+		synchronized ( lock )
+		{
+			if ( removed.contains( key ) || stagedPoints.containsKey( key ) || stagedCorrs.containsKey( key ) )
+				return null;
+		}
+
+		listStagingFiles();
+		if ( stagingPoints.containsKey( key ) || stagingCorrs.containsKey( key ) )
+			return null;
+
+		final Entry entry = entry( key );
+		if ( entry == null )
+			return null;
+
+		final HashMap< Key, MatchMoments > moments = new HashMap<>();
+		for ( final PartnerRow row : entry.partners )
+		{
+			if ( row.moments == null )
+				return null;
+			moments.put( row.partner, MatchMoments.ofRow( row.moments ) );
+		}
+		return moments;
+	}
+
 	/** @return the (view, label)s an entry has correspondences with; null if the store does not know the entry */
 	public Set< Pair< ViewId, String > > correspondingViews( final Key key )
 	{
@@ -1663,13 +1708,7 @@ public class InterestPointsZarrStore
 					continue;
 
 				final Source source = sources.get( setups.get( i ) );
-				final Points points;
-				if ( source.points != null )
-					points = source.points;
-				else if ( source.filePoints != null )
-					points = readStagedPoints( source.filePoints, source.key );
-				else
-					points = readPoints( old, source.old );
+				final Points points = pointsOf( source, old );
 
 				if ( points.size() != pointCounts[ i ] )
 					throw new IllegalStateException( "'" + source.key.path() + "' has " + points.size() + " points, " + pointCounts[ i ] + " were announced, stopping." );
@@ -1679,6 +1718,28 @@ public class InterestPointsZarrStore
 			}
 			pointsWriter.finish();
 			idWriter.finish();
+
+			// the points of entries and partners for the moments, the most recent ones (the partners are mostly neighbours)
+			final Map< Key, Optional< IndexedPoints > > recentPoints = new LinkedHashMap<>( 128, 0.75f, true )
+			{
+				private static final long serialVersionUID = 1L;
+
+				@Override
+				protected boolean removeEldestEntry( final Map.Entry< Key, Optional< IndexedPoints > > eldest ) { return size() > 64; }
+			};
+			final Function< Key, IndexedPoints > momentPoints = key -> recentPoints.computeIfAbsent( key, k ->
+			{
+				final Points points;
+				if ( k.group().equals( group ) )
+					points = sources.containsKey( k.setup ) ? pointsOf( sources.get( k.setup ), old ) : null; // what this commit writes
+				else
+				{
+					final Points stored = points( k );
+					points = stored != null ? stored : InterestPointsN5ToZarr.get( baseDir ).points( k.path() );
+				}
+				return Optional.ofNullable( points == null || points.filtered ? null : new IndexedPoints( points ) );
+			} ).orElse( null );
+			final double[][][] moments = new double[ setups.size() ][][];
 
 			// correspondences, per entry grouped by partner
 			final DatasetAttributes corrAttrs = arrayAttrs( CORR_COLUMNS, corrRows, DataType.INT32, shardRows, chunkRows );
@@ -1706,6 +1767,11 @@ public class InterestPointsZarrStore
 					throw new IllegalStateException( "'" + source.key.path() + "' has " + correspondences.size() + " correspondences, " + count + " were announced, stopping." );
 
 				corrWriter.append( toRows( correspondences, partners ), correspondences.size() );
+
+				if ( keepsMoments( source, snapshot ) )
+					moments[ i ] = source.old.partners.stream().map( PartnerRow::moments ).toArray( double[][]::new ); // same partners, same order
+				else
+					moments[ i ] = moments( source.key, correspondences, partners, momentPoints );
 			}
 			corrWriter.finish();
 
@@ -1714,13 +1780,16 @@ public class InterestPointsZarrStore
 			final Map< String, Integer > partnerLabelIds = new HashMap<>();
 			final long[] entryRows = new long[ ENTRY_COLUMNS * setups.size() ];
 			final List< Long > partnerRows = new ArrayList<>();
+			final List< double[] > momentRows = new ArrayList<>();
 			for ( int i = 0; i < setups.size(); ++i )
 			{
 				final List< PartnerCount > partners = partnerCounts.get( i );
 				int corrCount = 0;
 				long offset = corrOffsets[ i ];
-				for ( final PartnerCount partner : partners )
+				for ( int j = 0; j < partners.size(); ++j )
 				{
+					final PartnerCount partner = partners.get( j );
+					momentRows.add( moments[ i ] == null ? null : moments[ i ][ j ] );
 					Integer labelId = partnerLabelIds.get( partner.partner.label );
 					if ( labelId == null )
 					{
@@ -1751,6 +1820,13 @@ public class InterestPointsZarrStore
 				partnerArray[ i ] = partnerRows.get( i );
 			writeLongs( zarr, data + "/" + ENTRIES, ENTRY_COLUMNS, entryRows );
 			writeLongs( zarr, data + "/" + PARTNERS, PARTNER_COLUMNS, partnerArray );
+			final double[] momentArray = new double[ MatchMoments.ROW * momentRows.size() ];
+			for ( int r = 0; r < momentRows.size(); ++r )
+				if ( momentRows.get( r ) == null )
+					Arrays.fill( momentArray, r * MatchMoments.ROW, ( r + 1 ) * MatchMoments.ROW, Double.NaN );
+				else
+					System.arraycopy( momentRows.get( r ), 0, momentArray, r * MatchMoments.ROW, MatchMoments.ROW );
+			writeDoubles( zarr, data + "/" + MOMENTS, MatchMoments.ROW, momentArray );
 			zarr.setAttribute( data, ATTR_PARTNER_LABELS, partnerLabels );
 		}
 		catch ( final RuntimeException e )
@@ -1810,6 +1886,93 @@ public class InterestPointsZarrStore
 
 		indexes.remove( group );
 		dropChunks( group );
+	}
+
+	/** The points of an entry in a commit: staged, in a staging file, or kept from the old generation. */
+	private Points pointsOf( final Source source, final GroupIndex old )
+	{
+		if ( source.points != null )
+			return source.points;
+		else if ( source.filePoints != null )
+			return readStagedPoints( source.filePoints, source.key );
+		else
+			return readPoints( old, source.old );
+	}
+
+	/** @return whether a commit can copy the old moments of an entry: neither its points nor its correspondences nor its partners' points changed */
+	private static boolean keepsMoments( final Source source, final Snapshot snapshot )
+	{
+		if ( source.points != null || source.filePoints != null || source.correspondences != null || source.fileCorrs != null || source.old == null )
+			return false;
+
+		for ( final PartnerRow row : source.old.partners )
+			if ( row.moments == null || snapshot.points.containsKey( row.partner ) || snapshot.filePoints.containsKey( row.partner ) || snapshot.removed.contains( row.partner ) )
+				return false;
+
+		return true;
+	}
+
+	/** Points with the row of each detection id. */
+	private record IndexedPoints( Points points, IntUnaryOperator row )
+	{
+		IndexedPoints( final Points points )
+		{
+			this( points, rowsOf( points.ids ) );
+		}
+
+		private static IntUnaryOperator rowsOf( final int[] ids )
+		{
+			boolean consecutive = true;
+			for ( int i = 0; i < ids.length && consecutive; ++i )
+				consecutive = ids[ i ] == i;
+
+			if ( consecutive )
+				return id -> id >= 0 && id < ids.length ? id : -1;
+
+			final HashMap< Integer, Integer > rows = new HashMap<>( 2 * ids.length );
+			for ( int i = 0; i < ids.length; ++i )
+				rows.put( ids[ i ], i );
+			return id -> rows.getOrDefault( id, -1 );
+		}
+	}
+
+	/**
+	 * @return per partner the {@link MatchMoments#toRow()} of the correspondences, null where the points of the entry or the
+	 *         partner are not known; a correspondence to a detection that does not exist is left out (as by the solve)
+	 */
+	private static double[][] moments( final Key key, final List< CorrespondingInterestPoints > correspondences, final List< PartnerCount > partners, final Function< Key, IndexedPoints > points )
+	{
+		final double[][] rows = new double[ partners.size() ][];
+		final IndexedPoints own = points.apply( key );
+		if ( own == null )
+			return rows;
+
+		final TreeMap< Key, List< CorrespondingInterestPoints > > byPartner = groupByPartner( correspondences );
+		final double[] p = new double[ 3 ], q = new double[ 3 ];
+		for ( int j = 0; j < partners.size(); ++j )
+		{
+			final IndexedPoints other = points.apply( partners.get( j ).partner );
+			if ( other == null )
+				continue;
+
+			final MatchMoments m = new MatchMoments( 3 );
+			for ( final CorrespondingInterestPoints correspondence : byPartner.get( partners.get( j ).partner ) )
+			{
+				final int a = own.row.applyAsInt( correspondence.getDetectionId() );
+				final int b = other.row.applyAsInt( correspondence.getCorrespondingDetectionId() );
+				if ( a < 0 || b < 0 )
+					continue;
+
+				for ( int k = 0; k < 3; ++k )
+				{
+					p[ k ] = own.points.data[ a * COLUMNS + k ];
+					q[ k ] = other.points.data[ b * COLUMNS + k ];
+				}
+				m.add( p, q );
+			}
+			rows[ j ] = m.toRow();
+		}
+		return rows;
 	}
 
 	/** Correspondences as rows (own detection, partner detection, consensus set), grouped by partner in the given order. */
@@ -2010,6 +2173,33 @@ public class InterestPointsZarrStore
 		zarr.createDataset( dataset, attributes );
 		if ( rows > 0 )
 			zarr.writeBlock( dataset, attributes, new LongArrayDataBlock( new int[] { columns, rows }, new long[] { 0, 0 }, values ) );
+	}
+
+	/** Writes a small unsharded table [columns, rows] of doubles as one chunk. */
+	static void writeDoubles( final N5Writer zarr, final String dataset, final int columns, final double[] values )
+	{
+		final int rows = values.length / columns;
+		final DatasetAttributes attributes = rawChecksummed( columns, rows, DataType.FLOAT64, Math.max( 1, rows ) ).build();
+
+		zarr.createDataset( dataset, attributes );
+		if ( rows > 0 )
+			zarr.writeBlock( dataset, attributes, new DoubleArrayDataBlock( new int[] { columns, rows }, new long[] { 0, 0 }, values ) );
+	}
+
+	static double[] readDoubles( final N5Reader zarr, final String dataset, final int columns )
+	{
+		final DatasetAttributes attributes = zarr.getDatasetAttributes( dataset );
+		final long rows = attributes.getDimensions()[ 1 ];
+		if ( rows == 0 )
+			return new double[ 0 ];
+
+		final DataBlock< ? > block = zarr.readBlock( dataset, attributes, 0, 0 );
+		if ( block == null )
+			throw new IllegalStateException( "the table '" + dataset + "' is missing, stopping." );
+
+		final double[] values = new double[ (int) ( columns * rows ) ];
+		System.arraycopy( block.getData(), 0, values, 0, values.length );
+		return values;
 	}
 
 	static long[] readLongs( final N5Reader zarr, final String dataset, final int columns )

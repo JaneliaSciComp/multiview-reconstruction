@@ -32,6 +32,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.function.Supplier;
 
@@ -48,11 +49,15 @@ import mpicbg.models.SimilarityModel3D;
 import mpicbg.models.Tile;
 import mpicbg.models.TranslationModel3D;
 import mpicbg.spim.data.sequence.ViewId;
+import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.util.Pair;
 import net.preibisch.mvrecon.process.interestpointregistration.global.convergence.ConvergenceStrategy;
 import net.preibisch.mvrecon.process.interestpointregistration.global.convergence.SimpleIterativeConvergenceStrategy;
 import net.preibisch.mvrecon.process.interestpointregistration.global.linkremoval.MaxErrorLinkRemoval;
+import net.preibisch.mvrecon.fiji.spimdata.interestpoints.MatchMoments;
 import net.preibisch.mvrecon.process.interestpointregistration.global.pointmatchcreating.PointMatchCreator;
+import net.preibisch.mvrecon.process.interestpointregistration.global.pointmatchcreating.strong.MomentsPointMatchCreator;
+import net.preibisch.mvrecon.process.interestpointregistration.global.pointmatchcreating.strong.MomentsPointMatchCreator.MomentsPair;
 import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constellation.grouping.Group;
 
 public class CompressedMatchesTest
@@ -279,5 +284,69 @@ public class CompressedMatchesTest
 
 		assertEquals( 2150, tiles.get( v2 ).getMatches().size() );
 		assertEquals( PointMatch.meanDistance( tiles.get( v2 ).getMatches() ), tiles.get( v2 ).getDistance(), 1e-9 );
+	}
+
+	/**
+	 * GlobalOpt on matches made from stored moments (local coordinates, transformed by the registrations): the fit of all
+	 * original matches, also for two pairs of views with different label weights in one pair of tiles (a group), which
+	 * CompressedMatches.compress refuses; the errors are the weighted RMS of the original matches
+	 */
+	@Test
+	public void momentsGiveTheFitOfTheOriginalMatches() throws Exception
+	{
+		final Random rnd = new Random( 11 );
+		final ViewId v0 = new ViewId( 0, 0 ), v1 = new ViewId( 0, 1 ), v2 = new ViewId( 0, 2 );
+		final HashMap< ViewId, AffineTransform3D > registrations = new HashMap<>();
+		for ( final ViewId v : Arrays.asList( v0, v1, v2 ) )
+		{
+			final AffineTransform3D r = new AffineTransform3D();
+			r.set( 1.1, 0.01 * v.getViewSetupId(), 0, -1000 * v.getViewSetupId(), 0, 1.1, 0.02, 300, 0, 0, 3.5, 17 );
+			registrations.put( v, r );
+		}
+
+		final HashMap< ViewId, Map< String, Double > > labelMap = new HashMap<>();
+		labelMap.put( v0, Map.of( "beads", 1.0 ) );
+		labelMap.put( v1, Map.of( "nuclei", 5.0 ) );
+		labelMap.put( v2, Map.of( "beads", 1.0, "nuclei", 1.0 ) );
+
+		// local coordinates: the matches of matches() taken back through the registrations
+		final ArrayList< PointMatch > all = new ArrayList<>();
+		final List< MomentsPair > pairs = new ArrayList<>();
+		for ( final Object[] pair : new Object[][] { { v0, "beads", 2000, 1.0 }, { v1, "nuclei", 150, 3.0 } } )
+		{
+			final ViewId partner = ( ViewId ) pair[ 0 ];
+			final MatchMoments local = new MatchMoments( 3 );
+			for ( final PointMatch m : matches( rnd, ( int ) pair[ 2 ], 1.0 ) )
+			{
+				final double[] a = new double[ 3 ], b = new double[ 3 ];
+				registrations.get( v2 ).applyInverse( a, m.getP1().getL() );
+				registrations.get( partner ).applyInverse( b, m.getP2().getL() );
+				local.add( a, b );
+				all.add( new PointMatch( new Point( m.getP1().getL() ), new Point( m.getP2().getL() ), ( double ) pair[ 3 ] ) );
+			}
+			pairs.add( new MomentsPair( v2, ( String ) pair[ 1 ], partner, ( String ) pair[ 1 ], local.transformed( registrations.get( v2 ), registrations.get( partner ) ) ) );
+		}
+		final double[] expected = fit( models.get( 3 ), all );
+
+		final HashMap< ViewId, Tile< InterpolatedAffineModel3D< RigidModel3D, TranslationModel3D > > > tiles = GlobalOpt.computeTiles(
+				new InterpolatedAffineModel3D<>( new RigidModel3D(), new TranslationModel3D(), 0.1 ),
+				false, new MomentsPointMatchCreator( pairs, labelMap ), new ConvergenceStrategy( 0.0, 300, 50 ),
+				Arrays.asList( v0 ), Arrays.asList( new Group<>( Arrays.asList( v0, v1 ) ) ), false );
+
+		final double[] actual = new double[ 12 ];
+		tiles.get( v2 ).getModel().toArray( actual );
+		for ( int k = 0; k < 12; ++k )
+			assertEquals( expected[ k ], actual[ k ], 1e-7 * Math.max( 1, Math.abs( expected[ k ] ) ), "entry " + k );
+
+		assertEquals( 2 * 14, tiles.get( v2 ).getMatches().size() );
+
+		double sum = 0, weights = 0;
+		for ( final PointMatch m : all )
+		{
+			m.apply( tiles.get( v2 ).getModel() );
+			sum += m.getWeight() * m.getDistance() * m.getDistance();
+			weights += m.getWeight();
+		}
+		assertEquals( Math.sqrt( sum / weights ), CompressedMatches.rmsErrors( Arrays.asList( tiles.get( v2 ) ) )[ 1 ], 1e-6 );
 	}
 }

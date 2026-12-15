@@ -99,6 +99,7 @@ interestpoints.zarr/zarr.json            root: interestpoints = "2.0.0"
 <label>/tp<T>/gK/corr     INT32   [3, M]  own detection, partner detection, consensus set; per setup, grouped by partner
 <label>/tp<T>/gK/entries  INT64   [6, E]  setup, kind (0 plain, 1 filtered), points offset, count, corr offset, count
 <label>/tp<T>/gK/partners INT64   [6, P]  setup, partner tp, setup, label id (attr partnerLabels), offset, count
+<label>/tp<T>/gK/moments  FLOAT64 [28,P] per partner row: n, mean, scatter of the matched local positions (NaN = unknown)
 staging/<millis>_<nanos>_<rnd>.stage     one per Spark task, folded in by the next commit
 <label>/tp<T>/arrays/<name>/gK/...       the embeddings of the label, one table per array for all setups (see below)
 ```
@@ -580,6 +581,25 @@ may come at another iteration; the fits are the same. Benchmark (432 tiles, 1,08
 runs (tile order is shuffled) 0.71 px. DID18 solve0 (55.8 M matches, 1,539 iterations, 33 min) is the production baseline.
 Test `CompressedMatchesTest` (fits of five models identical on partners with different counts and weights, restore, GlobalOpt;
 GlobalOptIterative with one wrong link: removed, and the result is the fit of the remaining original matches).
+
+**Moments of the correspondences in the store (2026-12-15, same branch).** The compression only needs per pair n, the mean
+and the scatter of z = (p, q) (`MatchMoments`, Welford), and they transform exactly with affine registrations, so a solve
+need not load the correspondences. `InterestPointsZarrStore.commitGroup` writes `gK/moments` (FLOAT64 [28, P], aligned with
+`partners`, local coordinates) and recomputes an entry's rows when its points or correspondences changed, a partner's points
+changed in the same commit, or the old generation had none (so the first commit of a group after the upgrade computes all;
+otherwise copied). Partner points: this commit's own data for the same group, else `points( key )`, else the N5; a filtered
+label (no points of its own) gets NaN. Stale like the correspondences when a partner's points change in a later commit of
+another group. ~30 ns per correspondence. Read: `InterestPointsZarr.getCorrespondenceMoments()` (null for unsaved changes,
+text/N5 entries, NaN rows, old generations) / `store.moments( key )`. Solve: `MomentsPointMatchCreator( List< MomentsPair >,
+labelMap )` (moments already in the solve's frame, `MatchMoments.transformed( regA, regB )`) compresses per view pair with
+one beta (the fit does not depend on beta, so pairs with different weights may share a pair of tiles, which
+`CompressedMatches.compress` refuses); weight = mean of the two label weights (as `InterestPointMatchCreator`, whose
+weights from grouping are overwritten by the label weights in `assignPointMatches`). `PointMatchCreator.assignsCompressedMatches()`:
+`GlobalOpt` then neither compresses nor restores and prints avg/min/max of the per-tile weighted RMS (`CompressedMatches.rmsErrors`,
+exact from compressed matches; the mean distance is not), `GlobalOptIterative` refuses it (link removal needs single
+matches: load the correspondences). A solve with a per-point filter loads the correspondences, filters, and the in-memory
+compression applies as before. Not wired yet: BigStitcher-Spark's `Solver.setupPointMatchesFromInterestPoints` and the
+GUI. Tests `TestCorrespondenceMoments`, `CompressedMatchesTest.momentsGiveTheFitOfTheOriginalMatches`.
 
 ### Lesson: Overlap Fast Path Ignored the Registration Type (2026-11-02)
 `Interest_Point_Registration.identifySubsets` has a fast path for `SimpleBoundingBoxOverlap` (commit f95db0765, 2026-02-23)

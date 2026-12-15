@@ -104,7 +104,7 @@ public class GlobalOpt
 		}
 
 		// no link removal: only the fits matter, and the compressed matches give the same ones
-		final CompressedMatches compressed = CompressedMatches.compress( tc.getTiles() );
+		final CompressedMatches compressed = pmc.assignsCompressedMatches() ? null : CompressedMatches.compress( tc.getTiles() );
 
 		// now perform the global optimization
 		try
@@ -143,9 +143,20 @@ public class GlobalOpt
 
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + 
 				tc.getTiles().size() +  " view-tiles (Model=" + model.getClass().getSimpleName()  + "):" );
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + tc.getError() + "px" );
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + tc.getMinError() + "px" );
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + tc.getMaxError() + "px" );
+			if ( pmc.assignsCompressedMatches() )
+			{
+				// no original matches: the weighted RMS per tile, which the compressed matches give exactly
+				final double[] rms = CompressedMatches.rmsErrors( tc.getTiles() );
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + rms[ 1 ] + "px (weighted RMS per tile)" );
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + rms[ 0 ] + "px (weighted RMS per tile)" );
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + rms[ 2 ] + "px (weighted RMS per tile)" );
+			}
+			else
+			{
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + tc.getError() + "px" );
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + tc.getMinError() + "px" );
+				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + tc.getMaxError() + "px" );
+			}
 		}
 		catch (Exception e)
 		{

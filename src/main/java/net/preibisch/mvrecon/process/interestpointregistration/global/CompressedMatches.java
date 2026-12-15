@@ -51,6 +51,7 @@ import mpicbg.models.TranslationModel3D;
 import mpicbg.models.RigidModel3D;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.Threads;
+import net.preibisch.mvrecon.fiji.spimdata.interestpoints.MatchMoments;
 
 /**
  * Replaces the point matches between two tiles by 2(2d+1) (14 in 3d) that give every fit of the global optimization the same
@@ -270,40 +271,30 @@ public class CompressedMatches
 	 */
 	protected static PointMatch[][] compress( final List< PointMatch > matches, final double beta )
 	{
-		final int n = matches.size();
-		final int d = matches.get( 0 ).getP1().getL().length;
+		final MatchMoments moments = new MatchMoments( matches.get( 0 ).getP1().getL().length );
+		for ( final PointMatch m : matches )
+			moments.add( m.getP1().getL(), m.getP2().getL() );
+
+		return compress( moments, matches.get( 0 ).getWeight(), beta );
+	}
+
+	/**
+	 * The compressed matches of a pair from the moments of its matches; the union of such sets of several pairs with one
+	 * beta gives the fits of the union of their matches, also when the pairs have different weights.
+	 *
+	 * @param moments - the moments of the matches of tile A to tile B (n &gt; 0)
+	 * @param w - the weight of these matches (&gt; 0)
+	 * @param beta - the factor of the w^2 sums, the same for all pairs of a solve and at least n / 14 (3d) for every pair
+	 * @return the matches for A and those for B (the same points, flipped)
+	 */
+	public static PointMatch[][] compress( final MatchMoments moments, final double w, final double beta )
+	{
+		final double n = moments.n();
+		final int d = moments.numDimensions();
 		final int dd = 2 * d;
-		final double w = matches.get( 0 ).getWeight();
-
-		final double[] mu = new double[ dd ];
-		for ( final PointMatch m : matches )
-			for ( int k = 0; k < d; ++k )
-			{
-				mu[ k ] += m.getP1().getL()[ k ];
-				mu[ k + d ] += m.getP2().getL()[ k ];
-			}
-
-		for ( int k = 0; k < dd; ++k )
-			mu[ k ] /= n;
-
-		final double[][] scatter = new double[ dd ][ dd ];
+		final double[] mu = moments.mean();
+		final double[][] scatter = moments.scatter();
 		final double[] z = new double[ dd ];
-		for ( final PointMatch m : matches )
-		{
-			for ( int k = 0; k < d; ++k )
-			{
-				z[ k ] = m.getP1().getL()[ k ] - mu[ k ];
-				z[ k + d ] = m.getP2().getL()[ k ] - mu[ k + d ];
-			}
-
-			for ( int r = 0; r < dd; ++r )
-				for ( int c = r; c < dd; ++c )
-					scatter[ r ][ c ] += z[ r ] * z[ c ];
-		}
-
-		for ( int r = 0; r < dd; ++r )
-			for ( int c = 0; c < r; ++c )
-				scatter[ r ][ c ] = scatter[ c ][ r ];
 
 		final EigenvalueDecomposition evd = new Matrix( scatter ).eig();
 		final double[] lambda = evd.getRealEigenvalues();
@@ -340,6 +331,28 @@ public class CompressedMatches
 		}
 
 		return out;
+	}
+
+	/**
+	 * The errors of a solve whose tiles hold compressed matches only (no originals to restore): the weighted RMS distance
+	 * of each tile's matches, sqrt( sum w d^2 / sum w ), which the compressed matches give exactly; the mean distance that
+	 * {@link TileConfiguration#getError()} reports would be that of the compressed matches.
+	 *
+	 * @param tiles - the tiles, their models applied
+	 * @return min, average and max over the tiles
+	 */
+	public static double[] rmsErrors( final Collection< ? extends Tile< ? > > tiles )
+	{
+		double min = Double.MAX_VALUE, sum = 0, max = 0;
+		for ( final Tile< ? > tile : tiles )
+		{
+			tile.updateCost();
+			final double rms = Math.sqrt( Math.max( 0, tile.getCost() ) );
+			min = Math.min( min, rms );
+			max = Math.max( max, rms );
+			sum += rms;
+		}
+		return new double[] { tiles.isEmpty() ? 0 : min, tiles.isEmpty() ? 0 : sum / tiles.size(), max };
 	}
 
 	private static void add( final PointMatch[][] out, final int i, final double[] z, final int d, final double weight )

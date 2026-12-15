@@ -68,4 +68,11 @@ public interface PointMatchCreator
 			final HashMap< ViewId, Tile< M > > tileMap,
 			final ArrayList< Group< ViewId > > groups,
 			final Collection< ViewId > fixedViews );
+
+	/**
+	 * @return whether the matches assigned are compressed already (see CompressedMatches, e.g. made from the moments of
+	 * stored correspondences): the solve neither compresses them nor has originals to restore, it reports the weighted
+	 * RMS errors, and link removal is not possible
+	 */
+	public default boolean assignsCompressedMatches() { return false; }
 }

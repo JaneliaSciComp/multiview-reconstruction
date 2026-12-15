@@ -85,6 +85,9 @@ public class GlobalOptIterative
 			final boolean outputTransforms )
 	{
 
+		if ( pmc.assignsCompressedMatches() )
+			throw new IllegalArgumentException( "the link removal needs the original matches, but " + pmc.getClass().getSimpleName() + " assigns compressed ones (load the correspondences instead)." );
+
 		final Pair< HashMap< ViewId, Tile< M > >, ArrayList< Group< ViewId > > > globalOpt = GlobalOpt.initGlobalOpt( model, pmc, fixedViews, groupsIn );
 
 		// assign ViewIds to the individual Tiles (either one tile per view or one tile per group)
