@@ -560,12 +560,16 @@ else // both present in different sets
 ### Compressed Point Matches in the Global Optimization (2026-12-07, branch `solver-compressed-matches`)
 `global.CompressedMatches`: before a solve without link removal (`GlobalOpt` always; `GlobalOptIterative` / the first round
 of `GlobalOptTwoRound` when `IterativeConvergenceStrategy.removesLinks()` is false, i.e. both thresholds `Double.MAX_VALUE`:
-ONE/TWO_ROUND_SIMPLE) the matches of every pair of tiles are replaced by 25 (8d+1) that give every fit the same model, and
+ONE/TWO_ROUND_SIMPLE) the matches of every pair of tiles are replaced by 14 (2(2d+1)) that give every fit the same model, and
 `restore( tc )` puts the originals back before the errors are printed (`CompressedMatches.Configuration` exposes
-`updateErrors`). In memory only, nothing is written; no flag. Why 25 and negative weights: mpicbg's `RigidModel3D.fit`
-weights its cross-covariance by w^2 (both sides times w), affine/translation by w; one point at the pair's centroid (n w)
-plus +a w / -a w families along the principal axes match the w sums exactly and the w^2 sums times one global beta = 2 max n
-(the rotation does not see it); equal positive weights cannot (Cauchy-Schwarz). All pairs or none: skipped (logged) for
+`updateErrors`). In memory only, nothing is written; no flag. Why 14 and negative weights: mpicbg's `RigidModel3D.fit`
+weights its cross-covariance by w^2 (both sides times w), affine/translation by w; a simplex of 2d+1 vertices around the
+pair's centroid with two matches per vertex (u1 + u2 = n w / 7, u1^2 + u2^2 = beta w times that, one weight negative) matches
+the w sums exactly and the w^2 sums times one global beta = 2 max n (the rotation does not see it). 7 equal positive weights
+(the plain simplex, enough for w-weighted fits such as all of mpicbg's 2D models: 2d+1 = 5) cannot, because the w^2 factor
+would be n/7, different per pair; a vertex with a single match needs the weight beta w, more than a pair with n < beta has.
+Until 2026-12-15 it was 25 (8d+1: a centroid point plus +a w / -a w families along the principal axes): same fits, 4.09 ->
+3.85 ms per iteration with 14 in the benchmark below, the small pairs' points no longer far outside the data. All pairs or none: skipped (logged) for
 another model (`supported`: affine, rigid, translation, identity, interpolated of these; not similarity), a pair whose matches
 have several weights or are not shared in both directions, or when it does not at least halve the matches. During the
 iterations the mean distance is that of the compressed matches (2.40 vs 2.26 px in the benchmark), so the plateau stop

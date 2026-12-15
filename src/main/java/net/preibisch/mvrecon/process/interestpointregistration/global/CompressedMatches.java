@@ -53,7 +53,7 @@ import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.Threads;
 
 /**
- * Replaces the point matches between two tiles by 8d+1 (25 in 3d) that give every fit of the global optimization the same
+ * Replaces the point matches between two tiles by 2(2d+1) (14 in 3d) that give every fit of the global optimization the same
  * model, so that an iteration costs the number of pairs instead of the number of matches. Only for a solve that never looks
  * at the distances of single matches (no link removal); {@link #restore} puts the matches back for the errors.
  * <p>
@@ -62,13 +62,16 @@ import net.preibisch.mvrecon.Threads;
  * weight them by w, RigidModel3D's cross-covariance by w^2 (both sides are multiplied by w), centred at the w-weighted
  * centroid. Other models (SimilarityModel3D's scale is unweighted) are not compressed, see {@link #supported}. With one weight w for all matches of a pair (the interest point, stitching and weak links have one)
  * the w^2 sums are w times the w sums, and the points below give the w sums exactly and the w^2 sums times one beta for all
- * pairs, which the rigid rotation (the top eigenvector of a matrix linear in them) does not see. Fewer points of positive
- * weight cannot do that (Cauchy-Schwarz: the sum of the squared weights would be too small), hence the negative weights.
+ * pairs, which the rigid rotation (the top eigenvector of a matrix linear in them) does not see. Positive weights alone
+ * cannot do that for pairs of different sizes (Cauchy-Schwarz: the sum of the squared weights would be too small), hence
+ * the negative weights.
  * <p>
  * A pair of n matches of weight w, centroid mu and scatter sum (z - mu)(z - mu)^T = sum_k lambda_k v_k v_k^T (D = 2d axes)
- * becomes one point at mu with weight n w, and mu &plusmn; sqrt( t lambda_k / 2 ) v_k with weight a w for t = t1 and -a w for
- * t = t2, where n^2 + 4 D a^2 = beta n (sum of squared weights), a ( t1 - t2 ) = 1 (w-scatter), a^2 ( t1 + t2 ) = beta
- * (w^2-scatter), and beta = 2 max n so that a &gt; 0 and t2 &ge; 0 for every pair.
+ * becomes a simplex of D + 1 vertices mu + sum_k sqrt( lambda_k / n ) e_jk v_k (sum_j e_j = 0, sum_j e_j e_j^T = (D + 1) I),
+ * with two matches at every vertex: weights u1 + u2 = U = n w / (D + 1) give the w sums, u1^2 + u2^2 = beta w U the w^2 sums
+ * times beta. That is u1,2 = U / 2 &plusmn; sqrt( beta w U / 2 - U^2 / 4 ), real for beta &ge; n / (2 (D + 1)); beta = 2 max n.
+ * Fewer cannot do this for every pair: the D + 1 vertices are needed for the rank of the sums, and a vertex with a single
+ * match must have the weight beta w, which a pair with fewer than beta matches cannot give.
  */
 public class CompressedMatches
 {
@@ -175,7 +178,7 @@ public class CompressedMatches
 			}
 
 		final int dim = pairs.isEmpty() ? 0 : pairs.get( 0 ).get( 0 ).getP1().getL().length;
-		final long numCompressed = 2L * pairs.size() * ( 8 * dim + 1 );
+		final long numCompressed = 2L * pairs.size() * ( 4 * dim + 2 );
 
 		if ( 2 * numCompressed > numMatches )
 			return null; // not worth it (e.g. stitching or weak links with a few matches per pair)
@@ -282,28 +285,35 @@ public class CompressedMatches
 		final double[] lambda = evd.getRealEigenvalues();
 		final double[][] v = evd.getV().getArray();
 
-		final double a = Math.sqrt( n * ( beta - n ) / ( 4.0 * dd ) );
-		final double t1 = ( beta / ( a * a ) + 1 / a ) / 2;
-		final double t2 = ( beta / ( a * a ) - 1 / a ) / 2;
+		// a simplex of dd + 1 vertices around mu with sum e_j = 0 and sum e_j e_j^T = (dd + 1) I (Helmert basis of 1^perp)
+		final int nv = dd + 1;
+		final double[][] e = new double[ nv ][ dd ];
+		for ( int k = 1; k <= dd; ++k )
+		{
+			final double h = Math.sqrt( nv / ( k * ( k + 1.0 ) ) );
+			for ( int j = 0; j < k; ++j )
+				e[ j ][ k - 1 ] = h;
+			e[ k ][ k - 1 ] = -k * h;
+		}
 
-		final PointMatch[][] out = new PointMatch[ 2 ][ 4 * dd + 1 ];
+		// two matches per vertex: u1 + u2 = U gives the w-sums, u1^2 + u2^2 = beta w U the w^2-sums times beta
+		final double U = n * w / nv;
+		final double r = Math.sqrt( beta * w * U / 2 - U * U / 4 );
+
+		final PointMatch[][] out = new PointMatch[ 2 ][ 2 * nv ];
 		int i = 0;
-		add( out, i++, mu, d, n * w );
-
-		for ( int k = 0; k < dd; ++k )
-			for ( final double t : new double[] { t1, t2 } )
+		for ( int j = 0; j < nv; ++j )
+		{
+			for ( int c = 0; c < dd; ++c )
 			{
-				final double s = Math.sqrt( t * Math.max( 0, lambda[ k ] ) / 2 );
-				final double u = ( t == t1 ? a : -a ) * w;
-
-				for ( final double sign : new double[] { 1, -1 } )
-				{
-					for ( int r = 0; r < dd; ++r )
-						z[ r ] = mu[ r ] + sign * s * v[ r ][ k ];
-
-					add( out, i++, z, d, u );
-				}
+				z[ c ] = mu[ c ];
+				for ( int k = 0; k < dd; ++k )
+					z[ c ] += Math.sqrt( Math.max( 0, lambda[ k ] ) / n ) * e[ j ][ k ] * v[ c ][ k ];
 			}
+
+			add( out, i++, z, d, U / 2 + r );
+			add( out, i++, z, d, U / 2 - r );
+		}
 
 		return out;
 	}

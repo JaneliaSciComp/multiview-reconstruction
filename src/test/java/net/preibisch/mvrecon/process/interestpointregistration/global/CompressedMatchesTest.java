@@ -140,7 +140,7 @@ public class CompressedMatchesTest
 
 		for ( int t = 0; t < tiles.size(); ++t )
 		{
-			assertEquals( 25 * tiles.get( t ).getConnectedTiles().size(), tiles.get( t ).getMatches().size() );
+			assertEquals( 14 * tiles.get( t ).getConnectedTiles().size(), tiles.get( t ).getMatches().size() );
 
 			for ( int m = 0; m < models.size(); ++m )
 			{
