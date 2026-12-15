@@ -314,19 +314,19 @@ public class URITools
 		if ( URITools.isFile( uri ) )
 		{
 			if ( format.equals( StorageFormat.N5 ))
-				return new N5FSWriter( URITools.fromURI( uri ) );
+				return new N5FSWriter( n5Path( uri ) );
 			else if ( format.equals( StorageFormat.ZARR ))
 			{
 				// Create Zarr v3 writer
 				return new ZarrV3KeyValueWriter(
 						new FileSystemKeyValueAccess(),
-						URITools.fromURI( uri ),
+						n5Path( uri ),
 						builder,
 						true   // cacheAttributes
 				);
 			}
 			else if ( format.equals( StorageFormat.ZARR2 ))
-				return new N5ZarrWriter( URITools.fromURI( uri ), builder, "/", true, true );
+				return new N5ZarrWriter( n5Path( uri ), builder, "/", true, true );
 			else if ( format.equals( StorageFormat.HDF5 ))
 				return new N5HDF5Writer( URITools.fromURI( uri ) );
 			else
@@ -373,19 +373,19 @@ public class URITools
 		if ( URITools.isFile( uri ) )
 		{
 			if ( format.equals( StorageFormat.N5 ))
-				return new N5FSReader( URITools.fromURI( uri ) );
+				return new N5FSReader( n5Path( uri ) );
 			else if ( format.equals( StorageFormat.ZARR ))
 			{
 				// Create Zarr v3 reader
 				return new ZarrV3KeyValueReader(
 						new FileSystemKeyValueAccess(),
-						URITools.fromURI( uri ),
+						n5Path( uri ),
 						builder,
 						true // cacheAttributes
 				);
 			}
 			else if ( format.equals( StorageFormat.ZARR2 ))
-				return new N5ZarrReader( URITools.fromURI( uri ), builder );
+				return new N5ZarrReader( n5Path( uri ), builder );
 			else if ( format.equals( StorageFormat.HDF5 ))
 				return new N5HDF5Reader( URITools.fromURI( uri ) );
 			else
@@ -763,6 +763,17 @@ public class URITools
 		{
 			return uri.toString();
 		}
+	}
+
+	/**
+	 * The location of a local N5/Zarr container as n5's FileSystemKeyValueAccess needs it: the path, except for a
+	 * Windows UNC path (\\server\share\...), which becomes file://server/share/... because the access turns the path
+	 * into file:////server/share/... and URI.normalize() then drops the server ("No container exists at \\server\...").
+	 */
+	private static String n5Path( final URI uri )
+	{
+		final String path = fromURI( uri );
+		return path.startsWith( "\\\\" ) ? Paths.get( path ).toUri().toString() : path;
 	}
 
 	public static String getFileName( final URI uri )
