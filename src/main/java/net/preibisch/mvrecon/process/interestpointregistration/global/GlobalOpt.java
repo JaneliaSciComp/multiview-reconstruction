@@ -138,13 +138,10 @@ public class GlobalOpt
 					Threads.numThreads(),
 					!AlignmentLog.restricted ); // verbose = one line per iteration on stdout
 
-			// the errors of the original matches
-			if ( compressed != null )
-				compressed.restore( tc );
-
+			// the weighted RMS is the same on the compressed and on the original matches
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + 
 				tc.getTiles().size() +  " view-tiles (Model=" + model.getClass().getSimpleName()  + "):" );
-			printErrors( tc, pmc.assignsCompressedMatches() );
+			printErrors( rmsErrors( tc.getTiles() ), "weighted RMS per tile" );
 		}
 		catch (Exception e)
 		{
@@ -153,6 +150,7 @@ public class GlobalOpt
 		}
 		finally
 		{
+			// hand back the original matches
 			if ( compressed != null )
 				compressed.restore( tc );
 		}
@@ -165,19 +163,38 @@ public class GlobalOpt
 	}
 
 	/**
-	 * Prints the average, min and max error of the tiles.
+	 * The final errors of a solve: the weighted RMS distance of each tile's matches, sqrt( sum w d^2 / sum w ). It is the
+	 * same on the original matches and on compressed ones (see {@link CompressedMatches}), so every solve reports it, whether
+	 * or not the original matches are there; their mean distance ({@link TileConfiguration#getError()}) is not.
 	 *
-	 * @param tc - the configuration, its errors updated
-	 * @param compressedOnly - the tiles hold compressed matches only (no originals): their mean distance means nothing, the
-	 *        weighted RMS per tile is exact (see {@link CompressedMatches#rmsErrors})
+	 * @param tiles - the tiles, their models applied
+	 * @return min, average and max over the tiles
 	 */
-	static void printErrors( final TileConfiguration tc, final boolean compressedOnly )
+	public static double[] rmsErrors( final Collection< ? extends Tile< ? > > tiles )
 	{
-		final double[] errors = compressedOnly ? CompressedMatches.rmsErrors( tc.getTiles() ) : new double[] { tc.getMinError(), tc.getError(), tc.getMaxError() };
-		final String unit = compressedOnly ? "px (weighted RMS per tile)" : "px";
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + errors[ 1 ] + unit );
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + errors[ 0 ] + unit );
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + errors[ 2 ] + unit );
+		double min = Double.MAX_VALUE, sum = 0, max = 0;
+		for ( final Tile< ? > tile : tiles )
+		{
+			tile.updateCost();
+			final double rms = Math.sqrt( Math.max( 0, tile.getCost() ) );
+			min = Math.min( min, rms );
+			max = Math.max( max, rms );
+			sum += rms;
+		}
+		return new double[] { tiles.isEmpty() ? 0 : min, tiles.isEmpty() ? 0 : sum / tiles.size(), max };
+	}
+
+	/**
+	 * Prints the average, min and max error over the tiles.
+	 *
+	 * @param minAvgMax - the errors
+	 * @param what - what they are
+	 */
+	static void printErrors( final double[] minAvgMax, final String what )
+	{
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + minAvgMax[ 1 ] + "px (" + what + ")" );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + minAvgMax[ 0 ] + "px (" + what + ")" );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + minAvgMax[ 2 ] + "px (" + what + ")" );
 	}
 
 	public static < M extends Model< M > > Pair< HashMap< ViewId, Tile< M > >, ArrayList< Group< ViewId > > > initGlobalOpt(

@@ -335,28 +335,6 @@ public class CompressedMatches
 	}
 
 	/**
-	 * The errors of a solve whose tiles hold compressed matches only (no originals to restore): the weighted RMS distance
-	 * of each tile's matches, sqrt( sum w d^2 / sum w ), which the compressed matches give exactly; the mean distance that
-	 * {@link TileConfiguration#getError()} reports would be that of the compressed matches.
-	 *
-	 * @param tiles - the tiles, their models applied
-	 * @return min, average and max over the tiles
-	 */
-	public static double[] rmsErrors( final Collection< ? extends Tile< ? > > tiles )
-	{
-		double min = Double.MAX_VALUE, sum = 0, max = 0;
-		for ( final Tile< ? > tile : tiles )
-		{
-			tile.updateCost();
-			final double rms = Math.sqrt( Math.max( 0, tile.getCost() ) );
-			min = Math.min( min, rms );
-			max = Math.max( max, rms );
-			sum += rms;
-		}
-		return new double[] { tiles.isEmpty() ? 0 : min, tiles.isEmpty() ? 0 : sum / tiles.size(), max };
-	}
-
-	/**
 	 * @param model - a tile's model
 	 * @return whether its fit sees the matches only through the sums that the compressed matches keep
 	 */

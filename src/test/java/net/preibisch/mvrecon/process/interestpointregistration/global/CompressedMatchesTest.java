@@ -339,6 +339,6 @@ public class CompressedMatchesTest
 			sum += m.getWeight() * m.getDistance() * m.getDistance();
 			weights += m.getWeight();
 		}
-		assertEquals( Math.sqrt( sum / weights ), CompressedMatches.rmsErrors( Arrays.asList( tiles.get( v2 ) ) )[ 1 ], 1e-6 );
+		assertEquals( Math.sqrt( sum / weights ), GlobalOpt.rmsErrors( Arrays.asList( tiles.get( v2 ) ) )[ 1 ], 1e-6 );
 	}
 }

@@ -46,7 +46,7 @@ import net.preibisch.mvrecon.process.interestpointregistration.pairwise.constell
  * loading them. The weight of a pair is the mean of its two label weights, as there (whose weights from grouping are
  * overwritten by the label weights). No link removal (the original matches are not there), the errors are the weighted RMS.
  *
- * @author Stephan Preibisch
+ * @author indecisiveuser
  */
 public class MomentsPointMatchCreator implements PointMatchCreator
 {

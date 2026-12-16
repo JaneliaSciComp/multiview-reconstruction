@@ -193,13 +193,13 @@ public class GlobalOptIterative
 			}
 		}
 
-		if ( AlignmentLog.restricted )
-		{
-			// the per-iteration lines were suppressed, print the final state once
-			if ( removedLinks > 0 )
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Removed " + removedLinks + " inconsistent link(s) in " + iterations + " iteration(s)." );
-			printErrors( tc );
-		}
+		// the per-iteration lines were suppressed
+		if ( AlignmentLog.restricted && removedLinks > 0 )
+			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Removed " + removedLinks + " inconsistent link(s) in " + iterations + " iteration(s)." );
+
+		// the final errors, the same metric as every other solve (the original matches are back)
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + tc.getTiles().size() + " tiles, final:" );
+		GlobalOpt.printErrors( GlobalOpt.rmsErrors( tc.getTiles() ), "weighted RMS per tile" );
 
 		// TODO: We assume it is Affine3D here
 		if ( outputTransforms )
@@ -208,9 +208,10 @@ public class GlobalOptIterative
 		return map;
 	}
 
+	/** the errors after a round: the mean distance of the original matches, which the convergence check compares with its thresholds */
 	private static void printErrors( final TileConfiguration tc )
 	{
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + tc.getTiles().size());
-		GlobalOpt.printErrors( tc, false );
+		GlobalOpt.printErrors( new double[] { tc.getMinError(), tc.getError(), tc.getMaxError() }, "mean distance per tile, compared with the thresholds" );
 	}
 }

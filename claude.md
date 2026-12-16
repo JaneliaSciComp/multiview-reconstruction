@@ -561,8 +561,12 @@ else // both present in different sets
 ### Compressed Point Matches in the Global Optimization (2026-12-07, branch `solver-compressed-matches`)
 `global.CompressedMatches`: before every solve of `GlobalOpt` and `GlobalOptIterative` (so also both rounds of
 `GlobalOptTwoRound`) the matches of every pair of tiles are replaced by 14 (2(2d+1)) that give every fit the same model, and
-`restore( tc )` puts the originals back after each solve, for the errors and the link removal, which look at the distances of
-single matches (`CompressedMatches.Configuration` exposes `updateErrors`). With link removal, `replaceAgain()` swaps the
+`restore( tc )` puts the originals back after each solve (`CompressedMatches.Configuration` exposes `updateErrors`): for the
+link removal and its convergence check, which look at the distances of single matches, and to hand back the original
+matches. The final errors of every solve (`GlobalOpt` and `GlobalOptIterative`, compressed, original or from moments) are
+avg/min/max over the tiles of the weighted RMS, sqrt( sum w d^2 / sum w ) (`GlobalOpt.rmsErrors`, exact on compressed matches;
+since 2026-12-16, before: the mean distance, about 9 % lower for Gaussian residuals); the lines after each round of a
+link-removing solve keep the mean distance that its thresholds compare. With link removal, `replaceAgain()` swaps the
 compressed matches back in before the next solve, without the pairs whose tiles are no longer connected (no recompression:
 beta stays valid when pairs go). No flag; this in-memory compression writes nothing (the moments stored with the
 correspondences, below, are written by the store's commit). Until 2026-12-15 only solves without link
@@ -596,8 +600,7 @@ labelMap )` (moments already in the solve's frame, `MatchMoments.transformed( re
 one beta (the fit does not depend on beta, so pairs with different weights may share a pair of tiles, which
 `CompressedMatches.compress` refuses); weight = mean of the two label weights (as `InterestPointMatchCreator`, whose
 weights from grouping are overwritten by the label weights in `assignPointMatches`). `PointMatchCreator.assignsCompressedMatches()`:
-`GlobalOpt` then neither compresses nor restores and prints avg/min/max of the per-tile weighted RMS (`CompressedMatches.rmsErrors`,
-exact from compressed matches; the mean distance is not), `GlobalOptIterative` refuses it (link removal needs single
+`GlobalOpt` then neither compresses nor restores, `GlobalOptIterative` refuses it (link removal needs single
 matches: load the correspondences). A solve with a per-point filter loads the correspondences, filters, and the in-memory
 compression applies as before. Not wired yet: BigStitcher-Spark's `Solver.setupPointMatchesFromInterestPoints` and the
 GUI. Tests `TestCorrespondenceMoments`, `CompressedMatchesTest.momentsGiveTheFitOfTheOriginalMatches`.

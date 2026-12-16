@@ -31,7 +31,7 @@ import net.imglib2.realtransform.AffineGet;
  * matches that share one weight (see {@code CompressedMatches}). The interest point store keeps them per partner of an
  * entry (d = 3, local coordinates of both views), so that a solve does not need to load the correspondences.
  *
- * @author Stephan Preibisch
+ * @author indecisiveuser
  */
 public class MatchMoments
 {
