@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -89,14 +90,6 @@ public class CompressedMatchesTest
 		return list;
 	}
 
-	static void connect( final Tile< ? > a, final Tile< ? > b, final ArrayList< PointMatch > ab )
-	{
-		a.addMatches( ab );
-		b.addMatches( PointMatch.flip( ab ) );
-		a.addConnectedTile( b );
-		b.addConnectedTile( a );
-	}
-
 	static double[] fit( final Supplier< Model< ? > > supplier, final Collection< PointMatch > matches ) throws Exception
 	{
 		final Model< ? > model = supplier.get();
@@ -104,6 +97,25 @@ public class CompressedMatchesTest
 		final double[] m = new double[ 12 ];
 		( ( Affine3D< ? > ) model ).toArray( m );
 		return m;
+	}
+
+	/** a PointMatchCreator of the given views whose matches are made by connect, no weights */
+	static PointMatchCreator creator( final List< ViewId > views, final Consumer< Map< ViewId, ? extends Tile< ? > > > connect )
+	{
+		return new PointMatchCreator()
+		{
+			@Override
+			public HashSet< ViewId > getAllViews() { return new HashSet<>( views ); }
+
+			@Override
+			public < M extends Model< M > > void assignWeights( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews ) {}
+
+			@Override
+			public < M extends Model< M > > void assignPointMatches( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews )
+			{
+				connect.accept( tileMap );
+			}
+		};
 	}
 
 	static double tolerance( final double expected ) { return 1e-9 * Math.max( 1, Math.abs( expected ) ); }
@@ -121,11 +133,11 @@ public class CompressedMatchesTest
 			tiles.add( new Tile<>( m ) );
 		}
 
-		connect( tiles.get( 0 ), tiles.get( 1 ), matches( rnd, 500, 1.0 ) );
-		connect( tiles.get( 0 ), tiles.get( 2 ), matches( rnd, 40, 2.5 ) );
-		connect( tiles.get( 1 ), tiles.get( 2 ), matches( rnd, 3000, 1.0 ) );
-		connect( tiles.get( 2 ), tiles.get( 3 ), matches( rnd, 7, 0.3 ) ); // fewer than the compressed ones
-		connect( tiles.get( 0 ), tiles.get( 3 ), matches( rnd, 120, 4.0 ) );
+		tiles.get( 0 ).connect( tiles.get( 1 ), matches( rnd, 500, 1.0 ) );
+		tiles.get( 0 ).connect( tiles.get( 2 ), matches( rnd, 40, 2.5 ) );
+		tiles.get( 1 ).connect( tiles.get( 2 ), matches( rnd, 3000, 1.0 ) );
+		tiles.get( 2 ).connect( tiles.get( 3 ), matches( rnd, 7, 0.3 ) ); // fewer than the compressed ones
+		tiles.get( 0 ).connect( tiles.get( 3 ), matches( rnd, 120, 4.0 ) );
 
 		tiles.forEach( Tile::apply );
 
@@ -176,13 +188,13 @@ public class CompressedMatchesTest
 		final Random rnd = new Random( 7 );
 
 		final Tile< SimilarityModel3D > a = new Tile<>( new SimilarityModel3D() ), b = new Tile<>( new SimilarityModel3D() );
-		connect( a, b, matches( rnd, 500, 1.0 ) );
+		a.connect( b, matches( rnd, 500, 1.0 ) );
 		assertNull( CompressedMatches.compress( Arrays.asList( a, b ) ) );
 
 		final Tile< RigidModel3D > c = new Tile<>( new RigidModel3D() ), d = new Tile<>( new RigidModel3D() );
 		final ArrayList< PointMatch > cd = matches( rnd, 500, 1.0 );
 		cd.get( 3 ).setWeight( 0, 2.0 );
-		connect( c, d, cd );
+		c.connect( d, cd );
 		assertNull( CompressedMatches.compress( Arrays.asList( c, d ) ) );
 		assertEquals( 500, c.getMatches().size() );
 	}
@@ -207,23 +219,13 @@ public class CompressedMatchesTest
 		good.addAll( m21 );
 		final double[] expected = fit( models.get( 3 ), good );
 
-		final PointMatchCreator pmc = new PointMatchCreator()
+		final PointMatchCreator pmc = creator( Arrays.asList( v0, v1, v2, v3 ), tiles ->
 		{
-			@Override
-			public HashSet< ViewId > getAllViews() { return new HashSet<>( Arrays.asList( v0, v1, v2, v3 ) ); }
-
-			@Override
-			public < M extends Model< M > > void assignWeights( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews ) {}
-
-			@Override
-			public < M extends Model< M > > void assignPointMatches( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews )
-			{
-				connect( tileMap.get( v2 ), tileMap.get( v0 ), m20 );
-				connect( tileMap.get( v2 ), tileMap.get( v1 ), m21 );
-				connect( tileMap.get( v2 ), tileMap.get( v3 ), m23 );
-				connect( tileMap.get( v3 ), tileMap.get( v0 ), m30 );
-			}
-		};
+			tiles.get( v2 ).connect( tiles.get( v0 ), m20 );
+			tiles.get( v2 ).connect( tiles.get( v1 ), m21 );
+			tiles.get( v2 ).connect( tiles.get( v3 ), m23 );
+			tiles.get( v3 ).connect( tiles.get( v0 ), m30 );
+		} );
 
 		final ArrayList< Pair< Group< ViewId >, Group< ViewId > > > removed = new ArrayList<>();
 		final HashMap< ViewId, Tile< InterpolatedAffineModel3D< RigidModel3D, TranslationModel3D > > > tiles = GlobalOptIterative.computeTiles(
@@ -257,21 +259,11 @@ public class CompressedMatchesTest
 		all.addAll( m21 );
 		final double[] expected = fit( models.get( 3 ), all );
 
-		final PointMatchCreator pmc = new PointMatchCreator()
+		final PointMatchCreator pmc = creator( Arrays.asList( v0, v1, v2 ), tiles ->
 		{
-			@Override
-			public HashSet< ViewId > getAllViews() { return new HashSet<>( Arrays.asList( v0, v1, v2 ) ); }
-
-			@Override
-			public < M extends Model< M > > void assignWeights( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews ) {}
-
-			@Override
-			public < M extends Model< M > > void assignPointMatches( HashMap< ViewId, Tile< M > > tileMap, ArrayList< Group< ViewId > > groups, Collection< ViewId > fixedViews )
-			{
-				connect( tileMap.get( v2 ), tileMap.get( v0 ), m20 );
-				connect( tileMap.get( v2 ), tileMap.get( v1 ), m21 );
-			}
-		};
+			tiles.get( v2 ).connect( tiles.get( v0 ), m20 );
+			tiles.get( v2 ).connect( tiles.get( v1 ), m21 );
+		} );
 
 		final HashMap< ViewId, Tile< InterpolatedAffineModel3D< RigidModel3D, TranslationModel3D > > > tiles = GlobalOpt.computeTiles(
 				new InterpolatedAffineModel3D<>( new RigidModel3D(), new TranslationModel3D(), 0.1 ),

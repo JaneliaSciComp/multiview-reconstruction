@@ -22,6 +22,7 @@
  */
 package net.preibisch.mvrecon.fiji.spimdata.interestpoints;
 
+import Jama.Matrix;
 import net.imglib2.realtransform.AffineGet;
 
 /**
@@ -88,42 +89,26 @@ public class MatchMoments
 	public MatchMoments transformed( final AffineGet a, final AffineGet b )
 	{
 		final int dd = 2 * d;
-		final double[][] m = new double[ dd ][ dd ];
-		final double[] t = new double[ dd ];
+		final Matrix m = new Matrix( dd, dd ), t = new Matrix( dd, 1 );
 		for ( int r = 0; r < d; ++r )
 		{
 			for ( int c = 0; c < d; ++c )
 			{
-				m[ r ][ c ] = a.get( r, c );
-				m[ r + d ][ c + d ] = b.get( r, c );
+				m.set( r, c, a.get( r, c ) );
+				m.set( r + d, c + d, b.get( r, c ) );
 			}
-			t[ r ] = a.get( r, d );
-			t[ r + d ] = b.get( r, d );
+			t.set( r, 0, a.get( r, d ) );
+			t.set( r + d, 0, b.get( r, d ) );
 		}
 
 		final MatchMoments out = new MatchMoments( d );
 		out.n = n;
+		System.arraycopy( m.times( new Matrix( mean, dd ) ).plus( t ).getColumnPackedCopy(), 0, out.mean, 0, dd );
 
-		final double[][] ms = new double[ dd ][ dd ];
-		for ( int r = 0; r < dd; ++r )
-		{
-			out.mean[ r ] = t[ r ];
-			for ( int k = 0; k < dd; ++k )
-			{
-				out.mean[ r ] += m[ r ][ k ] * mean[ k ];
-				for ( int c = 0; c < dd; ++c )
-					ms[ r ][ c ] += m[ r ][ k ] * scatter[ k ][ c ];
-			}
-		}
-
+		final double[][] s = m.times( new Matrix( scatter ) ).times( m.transpose() ).getArray();
 		for ( int r = 0; r < dd; ++r )
 			for ( int c = r; c < dd; ++c )
-			{
-				double s = 0;
-				for ( int k = 0; k < dd; ++k )
-					s += ms[ r ][ k ] * m[ c ][ k ];
-				out.scatter[ r ][ c ] = out.scatter[ c ][ r ] = s;
-			}
+				out.scatter[ r ][ c ] = out.scatter[ c ][ r ] = 0.5 * ( s[ r ][ c ] + s[ c ][ r ] );
 
 		return out;
 	}

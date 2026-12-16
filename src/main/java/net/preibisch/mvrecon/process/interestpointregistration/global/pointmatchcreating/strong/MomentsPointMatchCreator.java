@@ -23,7 +23,6 @@
 package net.preibisch.mvrecon.process.interestpointregistration.global.pointmatchcreating.strong;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -110,15 +109,12 @@ public class MomentsPointMatchCreator implements PointMatchCreator
 			if ( pair.moments().n() == 0 || tileA == null || tileB == null || tileA == tileB || !( w > 0 ) )
 				continue;
 
-			final PointMatch[][] compressed = CompressedMatches.compress( pair.moments(), w, beta );
-			tileA.addMatches( Arrays.asList( compressed[ 0 ] ) );
-			tileB.addMatches( Arrays.asList( compressed[ 1 ] ) );
-			tileA.addConnectedTile( tileB );
-			tileB.addConnectedTile( tileA );
+			final ArrayList< PointMatch > compressed = CompressedMatches.compress( pair.moments(), w, beta );
+			tileA.connect( tileB, compressed );
 
 			++connected;
 			correspondences += (long) pair.moments().n();
-			matches += compressed[ 0 ].length;
+			matches += compressed.size();
 		}
 
 		IOFunctions.println( "Pairwise connection summary: " + connected + " pair(s) total, " + correspondences + " correspondences (from their stored moments, " + matches + " compressed matches)" );

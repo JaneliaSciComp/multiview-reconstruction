@@ -6,11 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.File;
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -123,7 +126,10 @@ public class TestCorrespondenceMoments
 		final File group = TestInterestPointsZarr.groupDir( new File( base, InterestPointsZarrStore.ZARR_CONTAINER ), "beads", 0 );
 		final File[] generations = group.listFiles( f -> f.isDirectory() && f.getName().startsWith( "g" ) );
 		assertEquals( 1, generations.length );
-		deleteRecursively( new File( generations[ 0 ], "moments" ) );
+		try ( Stream< Path > paths = Files.walk( new File( generations[ 0 ], "moments" ).toPath() ) )
+		{
+			paths.sorted( Comparator.reverseOrder() ).forEach( path -> path.toFile().delete() );
+		}
 
 		final InterestPointsZarrStore otherJvm = new InterestPointsZarrStore( baseURI );
 		assertNull( otherJvm.moments( new Key( 0, 0, "beads" ) ) );
@@ -141,14 +147,5 @@ public class TestCorrespondenceMoments
 			stored.forEach( ( k, m ) -> byPair.put( k.toPair(), m ) );
 			assertSame( expected( points.get( view ), TestInterestPointsZarr.correspondences( view, "beads" ), points ), byPair, "recomputed, view " + view );
 		}
-	}
-
-	static void deleteRecursively( final File file )
-	{
-		final File[] children = file.listFiles();
-		if ( children != null )
-			for ( final File child : children )
-				deleteRecursively( child );
-		file.delete();
 	}
 }

@@ -38,6 +38,7 @@ import mpicbg.models.Model;
 import mpicbg.models.NotEnoughDataPointsException;
 import mpicbg.models.RigidModel3D;
 import mpicbg.models.Tile;
+import mpicbg.models.TileConfiguration;
 import mpicbg.models.TileUtil;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.util.Pair;
@@ -143,20 +144,7 @@ public class GlobalOpt
 
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + 
 				tc.getTiles().size() +  " view-tiles (Model=" + model.getClass().getSimpleName()  + "):" );
-			if ( pmc.assignsCompressedMatches() )
-			{
-				// no original matches: the weighted RMS per tile, which the compressed matches give exactly
-				final double[] rms = CompressedMatches.rmsErrors( tc.getTiles() );
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + rms[ 1 ] + "px (weighted RMS per tile)" );
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + rms[ 0 ] + "px (weighted RMS per tile)" );
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + rms[ 2 ] + "px (weighted RMS per tile)" );
-			}
-			else
-			{
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + tc.getError() + "px" );
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + tc.getMinError() + "px" );
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + tc.getMaxError() + "px" );
-			}
+			printErrors( tc, pmc.assignsCompressedMatches() );
 		}
 		catch (Exception e)
 		{
@@ -174,6 +162,22 @@ public class GlobalOpt
 			TransformationTools.printAndSummarizeTransformations( views, map );
 
 		return map;
+	}
+
+	/**
+	 * Prints the average, min and max error of the tiles.
+	 *
+	 * @param tc - the configuration, its errors updated
+	 * @param compressedOnly - the tiles hold compressed matches only (no originals): their mean distance means nothing, the
+	 *        weighted RMS per tile is exact (see {@link CompressedMatches#rmsErrors})
+	 */
+	static void printErrors( final TileConfiguration tc, final boolean compressedOnly )
+	{
+		final double[] errors = compressedOnly ? CompressedMatches.rmsErrors( tc.getTiles() ) : new double[] { tc.getMinError(), tc.getError(), tc.getMaxError() };
+		final String unit = compressedOnly ? "px (weighted RMS per tile)" : "px";
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + errors[ 1 ] + unit );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + errors[ 0 ] + unit );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + errors[ 2 ] + unit );
 	}
 
 	public static < M extends Model< M > > Pair< HashMap< ViewId, Tile< M > >, ArrayList< Group< ViewId > > > initGlobalOpt(

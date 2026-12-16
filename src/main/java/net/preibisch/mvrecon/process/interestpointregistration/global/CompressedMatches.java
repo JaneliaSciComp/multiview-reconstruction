@@ -77,16 +77,17 @@ import net.preibisch.mvrecon.fiji.spimdata.interestpoints.MatchMoments;
  */
 public class CompressedMatches
 {
+	/** The compressed matches of a pair of tiles (by index), for each of them. */
+	private record CompressedPair( int i, int j, Collection< PointMatch > forI, Collection< PointMatch > forJ ) {}
+
 	private final ArrayList< Tile< ? > > tiles;
-	private final List< int[] > pairTiles; // the indices of the two tiles of each pair
-	private final List< PointMatch[][] > compressed; // the compressed matches of each pair, for its first and its second tile
+	private final List< CompressedPair > compressed;
 	private final ArrayList< ArrayList< PointMatch > > original = new ArrayList<>();
 	private boolean replaced = false;
 
-	private CompressedMatches( final ArrayList< Tile< ? > > tiles, final List< int[] > pairTiles, final List< PointMatch[][] > compressed )
+	private CompressedMatches( final ArrayList< Tile< ? > > tiles, final List< CompressedPair > compressed )
 	{
 		this.tiles = tiles;
-		this.pairTiles = pairTiles;
 		this.compressed = compressed;
 	}
 
@@ -189,9 +190,13 @@ public class CompressedMatches
 			return null; // not worth it (e.g. stitching or weak links with a few matches per pair)
 
 		final double beta = 2.0 * maxN;
-		final List< PointMatch[][] > compressed = parallel( pairs.size(), p -> compress( pairs.get( p ), beta ) );
+		final List< CompressedPair > compressed = parallel( pairs.size(), p ->
+		{
+			final ArrayList< PointMatch > forI = compress( pairs.get( p ), beta );
+			return new CompressedPair( pairTiles.get( p )[ 0 ], pairTiles.get( p )[ 1 ], forI, PointMatch.flip( forI ) );
+		} );
 
-		final CompressedMatches result = new CompressedMatches( tiles, pairTiles, compressed );
+		final CompressedMatches result = new CompressedMatches( tiles, compressed );
 		result.replaceAgain();
 
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Replaced " + numMatches + " matches of " +
@@ -243,15 +248,12 @@ public class CompressedMatches
 		for ( int i = 0; i < tiles.size(); ++i )
 			matches.add( new ArrayList<>() );
 
-		for ( int p = 0; p < pairTiles.size(); ++p )
-		{
-			final int i = pairTiles.get( p )[ 0 ], j = pairTiles.get( p )[ 1 ];
-			if ( tiles.get( i ).getConnectedTiles().contains( tiles.get( j ) ) )
+		for ( final CompressedPair pair : compressed )
+			if ( tiles.get( pair.i ).getConnectedTiles().contains( tiles.get( pair.j ) ) )
 			{
-				matches.get( i ).addAll( Arrays.asList( compressed.get( p )[ 0 ] ) );
-				matches.get( j ).addAll( Arrays.asList( compressed.get( p )[ 1 ] ) );
+				matches.get( pair.i ).addAll( pair.forI );
+				matches.get( pair.j ).addAll( pair.forJ );
 			}
-		}
 
 		original.addAll( parallel( tiles.size(), i ->
 		{
@@ -267,9 +269,9 @@ public class CompressedMatches
 	/**
 	 * @param matches - the matches of tile A to tile B, one weight
 	 * @param beta - the factor of the w^2 sums, larger than the number of matches
-	 * @return the matches for A and those for B (the same points, flipped)
+	 * @return the compressed matches of A to B (flip them for B)
 	 */
-	protected static PointMatch[][] compress( final List< PointMatch > matches, final double beta )
+	protected static ArrayList< PointMatch > compress( final List< PointMatch > matches, final double beta )
 	{
 		final MatchMoments moments = new MatchMoments( matches.get( 0 ).getP1().getL().length );
 		for ( final PointMatch m : matches )
@@ -285,9 +287,9 @@ public class CompressedMatches
 	 * @param moments - the moments of the matches of tile A to tile B (n &gt; 0)
 	 * @param w - the weight of these matches (&gt; 0)
 	 * @param beta - the factor of the w^2 sums, the same for all pairs of a solve and at least n / 14 (3d) for every pair
-	 * @return the matches for A and those for B (the same points, flipped)
+	 * @return the compressed matches of A to B (flip them for B, e.g. with Tile.connect)
 	 */
-	public static PointMatch[][] compress( final MatchMoments moments, final double w, final double beta )
+	public static ArrayList< PointMatch > compress( final MatchMoments moments, final double w, final double beta )
 	{
 		final double n = moments.n();
 		final int d = moments.numDimensions();
@@ -315,8 +317,7 @@ public class CompressedMatches
 		final double U = n * w / nv;
 		final double r = Math.sqrt( beta * w * U / 2 - U * U / 4 );
 
-		final PointMatch[][] out = new PointMatch[ 2 ][ 2 * nv ];
-		int i = 0;
+		final ArrayList< PointMatch > out = new ArrayList<>( 2 * nv );
 		for ( int j = 0; j < nv; ++j )
 		{
 			for ( int c = 0; c < dd; ++c )
@@ -326,8 +327,8 @@ public class CompressedMatches
 					z[ c ] += Math.sqrt( Math.max( 0, lambda[ k ] ) / n ) * e[ j ][ k ] * v[ c ][ k ];
 			}
 
-			add( out, i++, z, d, U / 2 + r );
-			add( out, i++, z, d, U / 2 - r );
+			out.add( new PointMatch( new Point( Arrays.copyOfRange( z, 0, d ) ), new Point( Arrays.copyOfRange( z, d, dd ) ), U / 2 + r ) );
+			out.add( new PointMatch( new Point( Arrays.copyOfRange( z, 0, d ) ), new Point( Arrays.copyOfRange( z, d, dd ) ), U / 2 - r ) );
 		}
 
 		return out;
@@ -353,14 +354,6 @@ public class CompressedMatches
 			sum += rms;
 		}
 		return new double[] { tiles.isEmpty() ? 0 : min, tiles.isEmpty() ? 0 : sum / tiles.size(), max };
-	}
-
-	private static void add( final PointMatch[][] out, final int i, final double[] z, final int d, final double weight )
-	{
-		final Point pa = new Point( Arrays.copyOfRange( z, 0, d ) );
-		final Point pb = new Point( Arrays.copyOfRange( z, d, 2 * d ) );
-		out[ 0 ][ i ] = new PointMatch( pa, pb, weight );
-		out[ 1 ][ i ] = new PointMatch( pb, pa, weight );
 	}
 
 	/**

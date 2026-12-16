@@ -30,6 +30,7 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Array;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -526,7 +527,7 @@ public class InterestPointsZarrStore
 				partnerLabels.add( label.getAsString() );
 
 		final long[] partnerRows = readLongs( n5, data + "/" + PARTNERS, PARTNER_COLUMNS );
-		final double[] momentRows = n5.datasetExists( data + "/" + MOMENTS ) ? readDoubles( n5, data + "/" + MOMENTS, MatchMoments.ROW ) : null; // none before 2026-12
+		final double[] momentRows = n5.datasetExists( data + "/" + MOMENTS ) ? (double[]) readTable( n5, data + "/" + MOMENTS, MatchMoments.ROW ) : null; // none before 2026-12
 		final Map< Integer, List< PartnerRow > > partners = new HashMap<>();
 		for ( int row = 0, r = 0; row < partnerRows.length; row += PARTNER_COLUMNS, ++r )
 		{
@@ -1826,7 +1827,7 @@ public class InterestPointsZarrStore
 					Arrays.fill( momentArray, r * MatchMoments.ROW, ( r + 1 ) * MatchMoments.ROW, Double.NaN );
 				else
 					System.arraycopy( momentRows.get( r ), 0, momentArray, r * MatchMoments.ROW, MatchMoments.ROW );
-			writeDoubles( zarr, data + "/" + MOMENTS, MatchMoments.ROW, momentArray );
+			writeTable( zarr, data + "/" + MOMENTS, MatchMoments.ROW, momentArray );
 			zarr.setAttribute( data, ATTR_PARTNER_LABELS, partnerLabels );
 		}
 		catch ( final RuntimeException e )
@@ -2165,56 +2166,40 @@ public class InterestPointsZarrStore
 	}
 
 	/** Writes a small unsharded index table [columns, rows] as one chunk. */
-	static void writeLongs( final N5Writer zarr, final String dataset, final int columns, final long[] values )
+	static void writeLongs( final N5Writer zarr, final String dataset, final int columns, final long[] values ) { writeTable( zarr, dataset, columns, values ); }
+
+	static long[] readLongs( final N5Reader zarr, final String dataset, final int columns ) { return (long[]) readTable( zarr, dataset, columns ); }
+
+	/** Writes a small unsharded table [columns, rows] of a long[] (INT64) or a double[] (FLOAT64) as one chunk. */
+	static void writeTable( final N5Writer zarr, final String dataset, final int columns, final Object values )
 	{
-		final int rows = values.length / columns;
-		final DatasetAttributes attributes = rawChecksummed( columns, rows, DataType.INT64, Math.max( 1, rows ) ).build();
+		final boolean longs = values instanceof long[];
+		final int rows = Array.getLength( values ) / columns;
+		final DatasetAttributes attributes = rawChecksummed( columns, rows, longs ? DataType.INT64 : DataType.FLOAT64, Math.max( 1, rows ) ).build();
+		final int[] size = { columns, rows };
+		final long[] position = { 0, 0 };
+
+		final DataBlock< ? > block = longs ? new LongArrayDataBlock( size, position, (long[]) values ) : new DoubleArrayDataBlock( size, position, (double[]) values );
 
 		zarr.createDataset( dataset, attributes );
 		if ( rows > 0 )
-			zarr.writeBlock( dataset, attributes, new LongArrayDataBlock( new int[] { columns, rows }, new long[] { 0, 0 }, values ) );
+			zarr.writeBlock( dataset, attributes, block );
 	}
 
-	/** Writes a small unsharded table [columns, rows] of doubles as one chunk. */
-	static void writeDoubles( final N5Writer zarr, final String dataset, final int columns, final double[] values )
-	{
-		final int rows = values.length / columns;
-		final DatasetAttributes attributes = rawChecksummed( columns, rows, DataType.FLOAT64, Math.max( 1, rows ) ).build();
-
-		zarr.createDataset( dataset, attributes );
-		if ( rows > 0 )
-			zarr.writeBlock( dataset, attributes, new DoubleArrayDataBlock( new int[] { columns, rows }, new long[] { 0, 0 }, values ) );
-	}
-
-	static double[] readDoubles( final N5Reader zarr, final String dataset, final int columns )
+	/** @return a table written by {@link #writeTable}, a long[] or a double[] by its data type */
+	static Object readTable( final N5Reader zarr, final String dataset, final int columns )
 	{
 		final DatasetAttributes attributes = zarr.getDatasetAttributes( dataset );
-		final long rows = attributes.getDimensions()[ 1 ];
-		if ( rows == 0 )
-			return new double[ 0 ];
+		final int n = (int) ( columns * attributes.getDimensions()[ 1 ] );
+		final Object values = Array.newInstance( attributes.getDataType() == DataType.FLOAT64 ? double.class : long.class, n );
+		if ( n == 0 )
+			return values;
 
 		final DataBlock< ? > block = zarr.readBlock( dataset, attributes, 0, 0 );
 		if ( block == null )
 			throw new IllegalStateException( "the table '" + dataset + "' is missing, stopping." );
 
-		final double[] values = new double[ (int) ( columns * rows ) ];
-		System.arraycopy( block.getData(), 0, values, 0, values.length );
-		return values;
-	}
-
-	static long[] readLongs( final N5Reader zarr, final String dataset, final int columns )
-	{
-		final DatasetAttributes attributes = zarr.getDatasetAttributes( dataset );
-		final long rows = attributes.getDimensions()[ 1 ];
-		if ( rows == 0 )
-			return new long[ 0 ];
-
-		final DataBlock< ? > block = zarr.readBlock( dataset, attributes, 0, 0 );
-		if ( block == null )
-			throw new IllegalStateException( "the index table '" + dataset + "' is missing, stopping." );
-
-		final long[] values = new long[ (int) ( columns * rows ) ];
-		System.arraycopy( block.getData(), 0, values, 0, values.length );
+		System.arraycopy( block.getData(), 0, values, 0, n );
 		return values;
 	}
 }

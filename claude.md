@@ -564,7 +564,8 @@ else // both present in different sets
 `restore( tc )` puts the originals back after each solve, for the errors and the link removal, which look at the distances of
 single matches (`CompressedMatches.Configuration` exposes `updateErrors`). With link removal, `replaceAgain()` swaps the
 compressed matches back in before the next solve, without the pairs whose tiles are no longer connected (no recompression:
-beta stays valid when pairs go). In memory only, nothing is written; no flag. Until 2026-12-15 only solves without link
+beta stays valid when pairs go). No flag; this in-memory compression writes nothing (the moments stored with the
+correspondences, below, are written by the store's commit). Until 2026-12-15 only solves without link
 removal were compressed (an `IterativeConvergenceStrategy.removesLinks()` decided it, removed again). Why 14 and negative weights: mpicbg's `RigidModel3D.fit`
 weights its cross-covariance by w^2 (both sides times w), affine/translation by w; a simplex of 2d+1 vertices around the
 pair's centroid with two matches per vertex (u1 + u2 = n w / 7, u1^2 + u2^2 = beta w times that, one weight negative) matches
@@ -578,7 +579,7 @@ have several weights or are not shared in both directions, or when it does not a
 iterations the mean distance is that of the compressed matches (2.40 vs 2.26 px in the benchmark), so the plateau stop
 may come at another iteration; the fits are the same. Benchmark (432 tiles, 1,080 pairs x 5,000, 8 threads, 300 iterations):
 257 -> 7.8 ms per iteration, compression 1.1 s; at equal iterations compressed vs original 0.41 px apart, two compressed
-runs (tile order is shuffled) 0.71 px. DID18 solve0 (55.8 M matches, 1,539 iterations, 33 min) is the production baseline.
+runs (tile order is shuffled) 0.71 px.
 Test `CompressedMatchesTest` (fits of five models identical on partners with different counts and weights, restore, GlobalOpt;
 GlobalOptIterative with one wrong link: removed, and the result is the fit of the remaining original matches).
 
