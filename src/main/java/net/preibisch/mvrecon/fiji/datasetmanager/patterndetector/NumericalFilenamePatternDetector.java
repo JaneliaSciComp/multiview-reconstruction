@@ -60,7 +60,12 @@ public class NumericalFilenamePatternDetector implements FilenamePatternDetector
 		StringBuilder sb = new StringBuilder();
 		for (int i = 0; i < invariants.size() - 1; i++)
 			sb.append( Pattern.quote( invariants.get( i ) ) + "(\\d+)" );
-		sb.append( Pattern.quote( invariants.get( invariants.size()-1 ) ) );
+		final String last = invariants.get( invariants.size()-1 );
+		// a last invariant ending in ".*" means the rest of the names varies (not numerically), e.g. ..._series1_A1_n2v.tif, ..._series2_B3_n2v.tif
+		if ( last.endsWith( ".*" ) )
+			sb.append( Pattern.quote( last.substring( 0, last.length() - 2 ) ) + ".*" );
+		else
+			sb.append( Pattern.quote( last ) );
 		return Pattern.compile( sb.toString() );
 	}
 
@@ -151,7 +156,12 @@ public class NumericalFilenamePatternDetector implements FilenamePatternDetector
 			Pair< List< String >, List< String > > collectNumericPrefixes = collectNumericPrefixes( tStrings );
 			
 			if (collectNumericPrefixes == null)
+			{
+				// the rest is not a number: if it differs between the names, it is variable (the regex must not end at the last invariant)
+				if ( tStrings.stream().distinct().count() > 1 )
+					invariants.set( invariants.size() - 1, prefix + ".*" );
 				break;
+			}
 			
 			//collectNumericPrefixes.getA().forEach( System.out::println );
 			
