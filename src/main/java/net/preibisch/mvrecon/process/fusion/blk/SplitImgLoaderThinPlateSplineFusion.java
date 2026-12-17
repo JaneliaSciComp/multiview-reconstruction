@@ -23,15 +23,18 @@
 package net.preibisch.mvrecon.process.fusion.blk;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import bdv.ViewerImgLoader;
 import mpicbg.spim.data.generic.sequence.BasicViewDescription;
@@ -41,6 +44,7 @@ import mpicbg.spim.data.sequence.SequenceDescription;
 import mpicbg.spim.data.sequence.ViewDescription;
 import mpicbg.spim.data.sequence.ViewId;
 import net.imglib2.Interval;
+import net.imglib2.RealPoint;
 import net.imglib2.algorithm.blocks.BlockSupplier;
 import net.imglib2.algorithm.blocks.dfield.DisplacementFields.TransformedDisplacementField;
 import net.imglib2.converter.Converter;
@@ -48,6 +52,7 @@ import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.NativeType;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.Intervals;
 import net.preibisch.mvrecon.fiji.plugin.fusion.FusionGUI;
 import net.preibisch.legacy.io.IOFunctions;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
@@ -65,6 +70,66 @@ import net.preibisch.mvrecon.process.splitting.SplittingTools;
 
 public class SplitImgLoaderThinPlateSplineFusion
 {
+	/**
+	 * {@link #getCoefficients} adds the 8 corners of an underlying view when it has fewer landmarks than this; otherwise
+	 * a few landmarks on one side of the view make the TPS extrapolate on the far side.
+	 */
+	public static final int CORNER_MIN_LANDMARKS = 12;
+
+	/**
+	 * How {@link #getCoefficients} turns correspondences into midpoint landmarks. No binning: one landmark per
+	 * (split view, partner split view) at the centers of mass of their correspondences. Binning: per split view, the
+	 * correspondences of all qualifying partners are grouped into boxes of {@link #midpointBinSize} (x, y, z,
+	 * full-resolution global pixels); each box with at least {@link #minPerBin} gives one landmark at their mean
+	 * position and mean midpoint.
+	 */
+	public static final class LandmarkOptions implements java.io.Serializable
+	{
+		private static final long serialVersionUID = 1L;
+
+		public static final int DEFAULT_MIN_PER_BIN = 3;
+
+		/** x, y, z; all 0 = no binning */
+		public final double[] midpointBinSize;
+		public final int minPerBin;
+
+		/** cubic bins */
+		public LandmarkOptions( final double midpointBinSize, final int minPerBin )
+		{
+			this( new double[] { midpointBinSize, midpointBinSize, midpointBinSize }, minPerBin );
+		}
+
+		public LandmarkOptions( final double[] midpointBinSize, final int minPerBin )
+		{
+			if ( midpointBinSize.length != 3 )
+				throw new IllegalArgumentException( "LandmarkOptions: midpointBinSize needs 3 values (x, y, z), got " + midpointBinSize.length );
+			final boolean off = Arrays.stream( midpointBinSize ).allMatch( v -> v == 0 );
+			final boolean on = Arrays.stream( midpointBinSize ).allMatch( v -> v > 0 );
+			if ( !( off || on ) || minPerBin < 1 )
+				throw new IllegalArgumentException( "LandmarkOptions: midpointBinSize all 0 or all > 0, minPerBin >= 1 (got "
+						+ Arrays.toString( midpointBinSize ) + ", " + minPerBin + ")" );
+			this.midpointBinSize = midpointBinSize.clone();
+			this.minPerBin = minPerBin;
+		}
+
+		public boolean binning()
+		{
+			return midpointBinSize[ 0 ] > 0;
+		}
+
+		/** no binning */
+		public static LandmarkOptions defaults()
+		{
+			return new LandmarkOptions( 0, DEFAULT_MIN_PER_BIN );
+		}
+
+		@Override
+		public String toString()
+		{
+			return "midpointBinSize=" + Arrays.toString( midpointBinSize ) + ", minPerBin=" + minPerBin;
+		}
+	}
+
 	/**
 	 * One TPS landmark, classified by category. Emitted to an optional visitor
 	 * passed to {@link #getCoefficients}, primarily for diagnostic / overlay
@@ -88,6 +153,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 		public static final String TYPE_SPLIT_CENTER = "splitCenter";
 		public static final String TYPE_MIDPOINT = "midpoint";
 		public static final String TYPE_NAIL = "nail";
+		public static final String TYPE_CORNER = "corner";
 
 		public final ViewId underlyingViewId;
 		public final ViewId donorViewId; // donor underlying view; equals underlyingViewId for non-nail records
@@ -311,6 +377,45 @@ public class SplitImgLoaderThinPlateSplineFusion
 			final Consumer< LandmarkRecord > landmarkVisitor,  // nullable; invoked once per emitted landmark
 			final double downsampling )                        // Double.NaN = none; fusionInterval must be downsampled the same way
 	{
+		return init( converter, splitImgLoader, splitViewIdsInput, splitViewRegistrations,
+				splitViewDescriptions, fusionType, intervalExpansion, anisotropyFactor,
+				interpolationMethod, fusionMap, intensityAdjustmentCoefficients, fusionInterval,
+				type, blockSize, viewInterestPoints, correspondenceLabel, minNumCorrespondences,
+				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis,
+				seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor, downsampling,
+				LandmarkOptions.defaults() );
+	}
+
+	/**
+	 * As above, with the midpoint rules of {@code landmarkOptions} (see {@link LandmarkOptions}).
+	 */
+	public static < T extends RealType< T > & NativeType< T > > BlockSupplier< T > init(
+			final Converter< FloatType, T > converter,
+			final SplitViewerImgLoader splitImgLoader,
+			final Collection< ? extends ViewId > splitViewIdsInput,
+			final Map< ViewId, ViewRegistration > splitViewRegistrations, // raw registrations; anisotropy is applied internally via getCoefficients(anisotropyFactor, ...)
+			final Map< ViewId, ? extends BasicViewDescription< ? > > splitViewDescriptions,
+			final FusionGUI.FusionType fusionType,
+			final int intervalExpansion,
+			final double anisotropyFactor,
+			final int interpolationMethod,
+			final Map< Integer, Integer > fusionMap, // old setupId > new setupId for fusion order, only makes sense with FusionType.FIRST_LOW or FusionType.FIRST_HIGH
+			final Map< ViewId, Coefficients > intensityAdjustmentCoefficients, // from underlying viewids
+			final Interval fusionInterval,  // already adjusted for anisotropy???
+			final T type,
+			final int[] blockSize,
+			final ViewInterestPoints viewInterestPoints, // nullable: when non-null + label non-null, append cross-view midpoint landmarks
+			final String correspondenceLabel,            // nullable
+			final int minNumCorrespondences,             // ignored when label/vip is null
+			final boolean anchorOverlapCorners,          // when true, add corner-anchor landmarks (requires non-null vip+label)
+			final double cornerCoverageRadius,           // render-space radius; 0 = nail every candidate, larger = only nail far-from-CoM corners
+			final int seamSamplesPerAxis,                // surface samples per axis fallback; 2 = corners only
+			final int[] seamSamplesScheduleThresholds,   // nullable; sorted ascending. Per-split: count <= thresholds[i] -> values[i]
+			final int[] seamSamplesScheduleValues,       // nullable; parallel to thresholds; fallback = seamSamplesPerAxis
+			final Consumer< LandmarkRecord > landmarkVisitor,
+			final double downsampling,
+			final LandmarkOptions landmarkOptions )
+	{
 		// assemble all underlying viewIds (which will expand the list of splitViews to all the underlying viewids consist of)
 		final List< ViewId > underlyingViewIds = underlyingViewIds( splitViewIdsInput, splitImgLoader.new2oldSetupId() );
 		final Map<Integer, List<Integer>> old2newSetupId = old2newSetupId( splitImgLoader.new2oldSetupId() );
@@ -348,7 +453,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 					viewInterestPoints, correspondenceLabel, minNumCorrespondences,
 					anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis,
 					seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor,
-					nailDonations.get( underlyingViewId ) );
+					nailDonations.get( underlyingViewId ), landmarkOptions );
 			underlyingViewLandmarks.put( underlyingViewId, landmarks );
 		}
 
@@ -654,10 +759,42 @@ public class SplitImgLoaderThinPlateSplineFusion
 			final int seamSamplesPerAxis,                          // no-op here; see above
 			final int[] seamSamplesScheduleThresholds,             // no-op here; see above
 			final int[] seamSamplesScheduleValues,                 // no-op here; see above
-			final Consumer< LandmarkRecord > landmarkVisitor,      // nullable; invoked once per emitted SPLIT_CENTER/MIDPOINT landmark
+			final Consumer< LandmarkRecord > landmarkVisitor,      // nullable; invoked once per emitted SPLIT_CENTER/MIDPOINT/CORNER landmark
 			final List< DonatedNail > donatedNails )               // nullable; per-recipient list from computeCrossViewNailDonations
 	{
+		return getCoefficients( splitImgLoader, old2newSetupId, splitRegMap, underlyingViewId,
+				anisotropyFactor, downsampling, viewInterestPoints, correspondenceLabel, minNumCorrespondences,
+				anchorOverlapCorners, cornerCoverageRadius, seamSamplesPerAxis,
+				seamSamplesScheduleThresholds, seamSamplesScheduleValues, landmarkVisitor, donatedNails,
+				LandmarkOptions.defaults() );
+	}
+
+	/**
+	 * As above, with the midpoint rules of {@code options} (see {@link LandmarkOptions}).
+	 */
+	public static Landmarks getCoefficients(
+			final SplitViewerImgLoader splitImgLoader,
+			final Map<Integer, List<Integer>> old2newSetupId,
+			final Map<ViewId, ViewRegistration> splitRegMap,
+			final ViewId underlyingViewId,
+			final double anisotropyFactor,
+			final double downsampling,
+			final ViewInterestPoints viewInterestPoints,
+			final String correspondenceLabel,
+			final int minNumCorrespondences,
+			final boolean anchorOverlapCorners,
+			final double cornerCoverageRadius,
+			final int seamSamplesPerAxis,
+			final int[] seamSamplesScheduleThresholds,
+			final int[] seamSamplesScheduleValues,
+			final Consumer< LandmarkRecord > landmarkVisitor,
+			final List< DonatedNail > donatedNails,
+			final LandmarkOptions options )
+	{
 		final int n = 3;
+		// render coords -> full-resolution global pixels, the unit of the bin sizes
+		final double ds = Double.isNaN( downsampling ) ? 1.0 : downsampling;
+		final double[] renderToGlobal = { ds, ds, ds * ( Double.isNaN( anisotropyFactor ) ? 1.0 : anisotropyFactor ) };
 		final int nSamplesFallback = Math.max( 2, seamSamplesPerAxis );
 		final List<Integer> splitSetupIds = old2newSetupId.get( underlyingViewId.getViewSetupId() );
 
@@ -719,6 +856,7 @@ public class SplitImgLoaderThinPlateSplineFusion
 		}
 
 		// ----- Pass 2: cross-view correspondence midpoint landmarks. -----
+		final boolean binning = options.binning();
 		int midpointCount = 0;
 		// Per-split state needed by the optional Pass 3 (corner anchors).
 		final Map< Integer, double[] > cmGlobalSumBySplit = new HashMap<>();      // running sum of p_S over all validated partner correspondences
@@ -755,6 +893,9 @@ public class SplitImgLoaderThinPlateSplineFusion
 					byPartner.computeIfAbsent( partnerVid, k -> new ArrayList<>() ).add( cip );
 				}
 
+				// binning: the midpoints of all qualifying partners of this split, landmarks once all are collected
+				final List< Midpoint > splitMidpoints = binning ? new ArrayList<>() : null;
+
 				for ( final Map.Entry< ViewId, List< CorrespondingInterestPoints > > entry : byPartner.entrySet() )
 				{
 					final List< CorrespondingInterestPoints > group = entry.getValue();
@@ -782,6 +923,9 @@ public class SplitImgLoaderThinPlateSplineFusion
 					// Track the partner's contribution to S's global CoM separately so we can
 					// roll it back if the group ends up below threshold after null-filtering.
 					final double[] partnerSumOnS = new double[ n ];
+					// Map to render coords via each split's full model (incl. split transform).
+					final AffineTransform3D model_S = modelByLocalSplitSetupId.get( splitViewSetupId );
+					final List< Midpoint > partnerMidpoints = binning ? new ArrayList<>() : null;
 					for ( final CorrespondingInterestPoints cip : group )
 					{
 						final InterestPoint p_S = ips_S.get( cip.getDetectionId() );
@@ -789,6 +933,8 @@ public class SplitImgLoaderThinPlateSplineFusion
 						if ( p_S == null || p_Sp == null ) continue;
 						final double[] l_S = p_S.getL();
 						final double[] l_Sp = p_Sp.getL();
+						if ( binning )
+							partnerMidpoints.add( Midpoint.of( l_S, l_Sp, model_S, model_Sp ) );
 						for ( int d = 0; d < n; ++d )
 						{
 							cm_S[ d ] += l_S[ d ];
@@ -811,8 +957,11 @@ public class SplitImgLoaderThinPlateSplineFusion
 					cmGlobalCountBySplit.merge( splitViewSetupId, count, Integer::sum );
 					validatedPartnersBySplit.computeIfAbsent( splitViewSetupId, k -> new ArrayList<>() ).add( partnerVid );
 
-					// Map to render coords via each split's full model (incl. split transform).
-					final AffineTransform3D model_S = modelByLocalSplitSetupId.get( splitViewSetupId );
+					if ( binning )
+					{
+						splitMidpoints.addAll( partnerMidpoints );
+						continue;
+					}
 					final double[] r_S = new double[ n ];
 					final double[] r_Sp = new double[ n ];
 					model_S.apply( cm_S, r_S );
@@ -836,6 +985,24 @@ public class SplitImgLoaderThinPlateSplineFusion
 					if ( landmarkVisitor != null )
 						landmarkVisitor.accept( new LandmarkRecord( underlyingViewId, LandmarkRecord.TYPE_MIDPOINT, src.clone(), midpoint.clone() ) );
 				}
+
+				if ( binning )
+				{
+					final double[] splitTranslation = splitTranslationByLocalSetupId.get( splitViewSetupId );
+					for ( final Midpoint bin : binMidpoints( splitMidpoints, renderToGlobal, options.midpointBinSize, options.minPerBin ) )
+					{
+						final double[] src = new double[ n ];
+						for ( int d = 0; d < n; ++d )
+							src[ d ] = bin.local()[ d ] + splitTranslation[ d ];
+
+						sourceList.add( src );
+						targetList.add( bin.midpoint() );
+						++midpointCount;
+
+						if ( landmarkVisitor != null )
+							landmarkVisitor.accept( new LandmarkRecord( underlyingViewId, LandmarkRecord.TYPE_MIDPOINT, src.clone(), bin.midpoint().clone() ) );
+					}
+				}
 			}
 
 		}
@@ -858,16 +1025,47 @@ public class SplitImgLoaderThinPlateSplineFusion
 			}
 		}
 
+		// ----- Pass 4: the 8 corners of U when it has few landmarks (see CORNER_MIN_LANDMARKS). -----
+		// U = the union of its split intervals (underlying-view pixel coords); each corner goes through the affine of
+		// the split view that contains it.
+		final Interval u = splitSetupIds.stream().map( id -> (Interval) splitImgLoader.newSetupId2Interval().get( id ) ).reduce( Intervals::union ).get();
+		final int numLandmarks = sourceList.size();
+		final boolean addCorners = numLandmarks < CORNER_MIN_LANDMARKS;
+		for ( int c = 0; addCorners && c < 8; ++c )
+		{
+			final double[] corner = new double[ n ];
+			for ( int d = 0; d < n; ++d )
+				corner[ d ] = ( ( c >> d ) & 1 ) == 0 ? u.min( d ) : u.max( d );
+
+			final int owner = splitSetupIds.stream()
+					.filter( id -> Intervals.contains( splitImgLoader.newSetupId2Interval().get( id ), new RealPoint( corner ) ) )
+					.findFirst().orElse( splitSetupIds.get( 0 ) );
+			final double[] splitTranslation = splitTranslationByLocalSetupId.get( owner );
+			final double[] local = new double[ n ], target = new double[ n ];
+			for ( int d = 0; d < n; ++d )
+				local[ d ] = corner[ d ] - splitTranslation[ d ];
+			modelByLocalSplitSetupId.get( owner ).apply( local, target );
+
+			sourceList.add( corner );
+			targetList.add( target );
+			if ( landmarkVisitor != null )
+				landmarkVisitor.accept( new LandmarkRecord( underlyingViewId, LandmarkRecord.TYPE_CORNER, corner.clone(), target.clone() ) );
+		}
+
 		// Consolidated per-underlying-view landmark summary: always print, with explicit counts
-		// for all three landmark categories. Makes it obvious from the log whether nails were
+		// for all landmark categories. Makes it obvious from the log whether nails were
 		// added (and how many), rather than silently omitting the line when count is zero.
 		final StringBuilder sb = new StringBuilder( "[TPS] " ).append( Group.pvid( underlyingViewId ) )
 				.append( " landmarks: " ).append( splitSetupIds.size() ).append( " centers" );
 		if ( correspondenceLabel != null && minNumCorrespondences > 0 )
 			sb.append( " + " ).append( midpointCount ).append( " correspondence midpoints (label='" )
-					.append( correspondenceLabel ).append( "', minN=" ).append( minNumCorrespondences ).append( ")" );
+					.append( correspondenceLabel ).append( "', minN=" ).append( minNumCorrespondences )
+					.append( binning ? ", " + Arrays.toString( options.midpointBinSize ) + " px bins, >= " + options.minPerBin + " per bin" : "" )
+					.append( ")" );
 		if ( donatedNails != null )
 			sb.append( " + " ).append( nailCount ).append( " cross-view nail donations" );
+		if ( addCorners )
+			sb.append( " + 8 corners (" ).append( numLandmarks ).append( " < " ).append( CORNER_MIN_LANDMARKS ).append( " landmarks)" );
 		IOFunctions.println( sb.toString() );
 
 		// Pack lists into the [n][N] layout expected by Landmarks.
@@ -886,6 +1084,55 @@ public class SplitImgLoaderThinPlateSplineFusion
 		}
 
 		return new Landmarks( source, target );
+	}
+
+	/**
+	 * One correspondence of a split view S: its position in S (local), the render-space midpoint between both views'
+	 * positions, and S's own render position, by which it is binned.
+	 */
+	record Midpoint( double[] local, double[] midpoint, double[] render )
+	{
+		static Midpoint of( final double[] local, final double[] partnerLocal, final AffineTransform3D model, final AffineTransform3D partnerModel )
+		{
+			final double[] render = new double[ 3 ], partnerRender = new double[ 3 ], midpoint = new double[ 3 ];
+			model.apply( local, render );
+			partnerModel.apply( partnerLocal, partnerRender );
+			for ( int d = 0; d < 3; ++d )
+				midpoint[ d ] = 0.5 * ( render[ d ] + partnerRender[ d ] );
+			return new Midpoint( local, midpoint, render );
+		}
+
+		static Midpoint mean( final List< Midpoint > midpoints )
+		{
+			final double[] local = new double[ 3 ], midpoint = new double[ 3 ], render = new double[ 3 ];
+			for ( final Midpoint m : midpoints )
+				for ( int d = 0; d < 3; ++d )
+				{
+					local[ d ] += m.local()[ d ];
+					midpoint[ d ] += m.midpoint()[ d ];
+					render[ d ] += m.render()[ d ];
+				}
+			for ( int d = 0; d < 3; ++d )
+			{
+				local[ d ] /= midpoints.size();
+				midpoint[ d ] /= midpoints.size();
+				render[ d ] /= midpoints.size();
+			}
+			return new Midpoint( local, midpoint, render );
+		}
+	}
+
+	/**
+	 * Groups midpoints into boxes of {@code binSize} (full-resolution global pixels; {@code renderToGlobal} converts
+	 * render coordinates per axis) and returns the mean of each box with at least {@code minPerBin}, in order of first
+	 * appearance.
+	 */
+	static List< Midpoint > binMidpoints( final List< Midpoint > midpoints, final double[] renderToGlobal, final double[] binSize, final int minPerBin )
+	{
+		final Map< List< Long >, List< Midpoint > > bins = midpoints.stream().collect( Collectors.groupingBy(
+				m -> IntStream.range( 0, binSize.length ).mapToObj( d -> (long) Math.floor( m.render()[ d ] * renderToGlobal[ d ] / binSize[ d ] ) ).toList(),
+				LinkedHashMap::new, Collectors.toList() ) );
+		return bins.values().stream().filter( bin -> bin.size() >= minPerBin ).map( Midpoint::mean ).toList();
 	}
 
 	/**
