@@ -96,14 +96,17 @@ public class GlobalOpt
 		Collections.sort( views );
 
 		// add and fix tiles as defined in the GlobalOptimizationType
-		final TileConfiguration tc = addAndFixTiles( views, map, fixedViews, groups );
+		final CompressedMatches.Configuration tc = addAndFixTiles( views, map, fixedViews, groups );
 		
 		if ( tc.getTiles().size() == 0 )
 		{
 			IOFunctions.println( "There are no connected tiles, cannot do an optimization. Quitting." );
 			return null;
 		}
-		
+
+		// no link removal: only the fits matter, and the compressed matches give the same ones
+		final CompressedMatches compressed = pmc.assignsCompressedMatches() ? null : CompressedMatches.compress( tc.getTiles() );
+
 		// now perform the global optimization
 		try
 		{
@@ -135,16 +138,21 @@ public class GlobalOpt
 					Threads.numThreads(),
 					!AlignmentLog.restricted ); // verbose = one line per iteration on stdout
 
+			// the weighted RMS is the same on the compressed and on the original matches
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + 
 				tc.getTiles().size() +  " view-tiles (Model=" + model.getClass().getSimpleName()  + "):" );
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + tc.getError() + "px" );
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + tc.getMinError() + "px" );
-			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + tc.getMaxError() + "px" );
+			printErrors( rmsErrors( tc.getTiles() ), "weighted RMS per tile" );
 		}
 		catch (Exception e)
 		{
 			IOFunctions.println( "Global optimization failed: " + e );
 			e.printStackTrace();
+		}
+		finally
+		{
+			// hand back the original matches
+			if ( compressed != null )
+				compressed.restore( tc );
 		}
 		
 		// TODO: We assume it is Affine3D here
@@ -152,6 +160,41 @@ public class GlobalOpt
 			TransformationTools.printAndSummarizeTransformations( views, map );
 
 		return map;
+	}
+
+	/**
+	 * The final errors of a solve: the weighted RMS distance of each tile's matches, sqrt( sum w d^2 / sum w ). It is the
+	 * same on the original matches and on compressed ones (see {@link CompressedMatches}), so every solve reports it, whether
+	 * or not the original matches are there; their mean distance ({@link TileConfiguration#getError()}) is not.
+	 *
+	 * @param tiles - the tiles, their models applied
+	 * @return min, average and max over the tiles
+	 */
+	public static double[] rmsErrors( final Collection< ? extends Tile< ? > > tiles )
+	{
+		double min = Double.MAX_VALUE, sum = 0, max = 0;
+		for ( final Tile< ? > tile : tiles )
+		{
+			tile.updateCost();
+			final double rms = Math.sqrt( Math.max( 0, tile.getCost() ) );
+			min = Math.min( min, rms );
+			max = Math.max( max, rms );
+			sum += rms;
+		}
+		return new double[] { tiles.isEmpty() ? 0 : min, tiles.isEmpty() ? 0 : sum / tiles.size(), max };
+	}
+
+	/**
+	 * Prints the average, min and max error over the tiles.
+	 *
+	 * @param minAvgMax - the errors
+	 * @param what - what they are
+	 */
+	static void printErrors( final double[] minAvgMax, final String what )
+	{
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + minAvgMax[ 1 ] + "px (" + what + ")" );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + minAvgMax[ 0 ] + "px (" + what + ")" );
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + minAvgMax[ 2 ] + "px (" + what + ")" );
 	}
 
 	public static < M extends Model< M > > Pair< HashMap< ViewId, Tile< M > >, ArrayList< Group< ViewId > > > initGlobalOpt(
@@ -189,14 +232,14 @@ public class GlobalOpt
 		return new ValuePair<>( map, groups );
 	}
 
-	protected static < M extends Model< M > > TileConfiguration addAndFixTiles(
+	protected static < M extends Model< M > > CompressedMatches.Configuration addAndFixTiles(
 			final Collection< ViewId > views,
 			final HashMap< ViewId, Tile< M > > map,
 			final Collection< ViewId > fixedViews,
 			final Collection< ? extends Group < ViewId > > groups )
 	{
 		// create a new tileconfiguration organizing the global optimization
-		final TileConfiguration tc = new TileConfiguration();
+		final CompressedMatches.Configuration tc = new CompressedMatches.Configuration();
 		
 		// assemble a list of all tiles and set them fixed if desired
 		final HashSet< Tile< M > > tiles = new HashSet< Tile< M > >();

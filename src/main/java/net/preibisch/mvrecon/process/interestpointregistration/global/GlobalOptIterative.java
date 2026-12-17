@@ -85,6 +85,9 @@ public class GlobalOptIterative
 			final boolean outputTransforms )
 	{
 
+		if ( pmc.assignsCompressedMatches() )
+			throw new IllegalArgumentException( "the link removal needs the original matches, but " + pmc.getClass().getSimpleName() + " assigns compressed ones (load the correspondences instead)." );
+
 		final Pair< HashMap< ViewId, Tile< M > >, ArrayList< Group< ViewId > > > globalOpt = GlobalOpt.initGlobalOpt( model, pmc, fixedViews, groupsIn );
 
 		// assign ViewIds to the individual Tiles (either one tile per view or one tile per group)
@@ -98,13 +101,17 @@ public class GlobalOptIterative
 		Collections.sort( views );
 
 		// add and fix tiles as defined in the GlobalOptimizationType
-		final TileConfiguration tc = GlobalOpt.addAndFixTiles( views, map, fixedViews, groups );
+		final CompressedMatches.Configuration tc = GlobalOpt.addAndFixTiles( views, map, fixedViews, groups );
 
 		if ( tc.getTiles().size() == 0 )
 		{
 			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): No connected tiles, cannot compute optimization." );
 			return map;
 		}
+
+		// the solves only need the fits, and the compressed matches give the same ones; the errors and the link removal
+		// in between look at the original matches
+		final CompressedMatches compressed = CompressedMatches.compress( tc.getTiles() );
 
 		// now perform the global optimization
 		boolean finished = false;
@@ -114,6 +121,10 @@ public class GlobalOptIterative
 		{
 			try 
 			{
+				// without the pairs whose link was removed in the last round
+				if ( compressed != null )
+					compressed.replaceAgain();
+
 				if ( preAlign )
 				{
 					final int unaligned = tc.preAlign().size();
@@ -141,6 +152,10 @@ public class GlobalOptIterative
 						!AlignmentLog.restricted ); // verbose = one line per iteration on stdout
 
 				++iterations;
+
+				// the errors of the original matches
+				if ( compressed != null )
+					compressed.restore( tc );
 
 				if ( !AlignmentLog.restricted )
 				{
@@ -178,13 +193,13 @@ public class GlobalOptIterative
 			}
 		}
 
-		if ( AlignmentLog.restricted )
-		{
-			// the per-iteration lines were suppressed, print the final state once
-			if ( removedLinks > 0 )
-				IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Removed " + removedLinks + " inconsistent link(s) in " + iterations + " iteration(s)." );
-			printErrors( tc );
-		}
+		// the per-iteration lines were suppressed
+		if ( AlignmentLog.restricted && removedLinks > 0 )
+			IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Removed " + removedLinks + " inconsistent link(s) in " + iterations + " iteration(s)." );
+
+		// the final errors, the same metric as every other solve (the original matches are back)
+		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + tc.getTiles().size() + " tiles, final:" );
+		GlobalOpt.printErrors( GlobalOpt.rmsErrors( tc.getTiles() ), "weighted RMS per tile" );
 
 		// TODO: We assume it is Affine3D here
 		if ( outputTransforms )
@@ -193,11 +208,10 @@ public class GlobalOptIterative
 		return map;
 	}
 
+	/** the errors after a round: the mean distance of the original matches, which the convergence check compares with its thresholds */
 	private static void printErrors( final TileConfiguration tc )
 	{
 		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "): Global optimization of " + tc.getTiles().size());
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Avg Error: " + tc.getError() + "px" );
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Min Error: " + tc.getMinError() + "px" );
-		IOFunctions.println( "(" + new Date( System.currentTimeMillis() ) + "):    Max Error: " + tc.getMaxError() + "px" );
+		GlobalOpt.printErrors( new double[] { tc.getMinError(), tc.getError(), tc.getMaxError() }, "mean distance per tile, compared with the thresholds" );
 	}
 }

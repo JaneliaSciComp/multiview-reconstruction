@@ -99,6 +99,7 @@ interestpoints.zarr/zarr.json            root: interestpoints = "2.0.0"
 <label>/tp<T>/gK/corr     INT32   [3, M]  own detection, partner detection, consensus set; per setup, grouped by partner
 <label>/tp<T>/gK/entries  INT64   [6, E]  setup, kind (0 plain, 1 filtered), points offset, count, corr offset, count
 <label>/tp<T>/gK/partners INT64   [6, P]  setup, partner tp, setup, label id (attr partnerLabels), offset, count
+<label>/tp<T>/gK/moments  FLOAT64 [28,P] per partner row: n, mean, scatter of the matched local positions (NaN = unknown)
 staging/<millis>_<nanos>_<rnd>.stage     one per Spark task, folded in by the next commit
 <label>/tp<T>/arrays/<name>/gK/...       the embeddings of the label, one table per array for all setups (see below)
 ```
@@ -556,6 +557,53 @@ else // both present in different sets
 `mergeSets` removes the old sets and **appends the merged set at the end** of both `vSets` and `pairSets` — so the merged set is always at index `pairSets.size() - 1`. The Javadoc and inline comments now document this invariant.
 
 **Why it was hard to spot**: every other branch of the conditional correctly added the pair. The merge branch was the only one that didn't, and the bug only manifested when a pair connected previously-disconnected groups.
+
+### Compressed Point Matches in the Global Optimization (2026-12-07, branch `solver-compressed-matches`)
+`global.CompressedMatches`: before every solve of `GlobalOpt` and `GlobalOptIterative` (so also both rounds of
+`GlobalOptTwoRound`) the matches of every pair of tiles are replaced by 14 (2(2d+1)) that give every fit the same model, and
+`restore( tc )` puts the originals back after each solve (`CompressedMatches.Configuration` exposes `updateErrors`): for the
+link removal and its convergence check, which look at the distances of single matches, and to hand back the original
+matches. The final errors of every solve (`GlobalOpt` and `GlobalOptIterative`, compressed, original or from moments) are
+avg/min/max over the tiles of the weighted RMS, sqrt( sum w d^2 / sum w ) (`GlobalOpt.rmsErrors`, exact on compressed matches;
+since 2026-12-16, before: the mean distance, about 9 % lower for Gaussian residuals); the lines after each round of a
+link-removing solve keep the mean distance that its thresholds compare. With link removal, `replaceAgain()` swaps the
+compressed matches back in before the next solve, without the pairs whose tiles are no longer connected (no recompression:
+beta stays valid when pairs go). No flag; this in-memory compression writes nothing (the moments stored with the
+correspondences, below, are written by the store's commit). Until 2026-12-15 only solves without link
+removal were compressed (an `IterativeConvergenceStrategy.removesLinks()` decided it, removed again). Why 14 and negative weights: mpicbg's `RigidModel3D.fit`
+weights its cross-covariance by w^2 (both sides times w), affine/translation by w; a simplex of 2d+1 vertices around the
+pair's centroid with two matches per vertex (u1 + u2 = n w / 7, u1^2 + u2^2 = beta w times that, one weight negative) matches
+the w sums exactly and the w^2 sums times one global beta = 2 max n (the rotation does not see it). 7 equal positive weights
+(the plain simplex, enough for w-weighted fits such as all of mpicbg's 2D models: 2d+1 = 5) cannot, because the w^2 factor
+would be n/7, different per pair; a vertex with a single match needs the weight beta w, more than a pair with n < beta has.
+Until 2026-12-15 it was 25 (8d+1: a centroid point plus +a w / -a w families along the principal axes): same fits, 4.09 ->
+3.85 ms per iteration with 14 in the benchmark below, the small pairs' points no longer far outside the data. All pairs or none: skipped (logged) for
+another model (`supported`: affine, rigid, translation, identity, interpolated of these; not similarity), a pair whose matches
+have several weights or are not shared in both directions, or when it does not at least halve the matches. During the
+iterations the mean distance is that of the compressed matches (2.40 vs 2.26 px in the benchmark), so the plateau stop
+may come at another iteration; the fits are the same. Benchmark (432 tiles, 1,080 pairs x 5,000, 8 threads, 300 iterations):
+257 -> 7.8 ms per iteration, compression 1.1 s; at equal iterations compressed vs original 0.41 px apart, two compressed
+runs (tile order is shuffled) 0.71 px.
+Test `CompressedMatchesTest` (fits of five models identical on partners with different counts and weights, restore, GlobalOpt;
+GlobalOptIterative with one wrong link: removed, and the result is the fit of the remaining original matches).
+
+**Moments of the correspondences in the store (2026-12-15, same branch).** The compression only needs per pair n, the mean
+and the scatter of z = (p, q) (`MatchMoments`, Welford), and they transform exactly with affine registrations, so a solve
+need not load the correspondences. `InterestPointsZarrStore.commitGroup` writes `gK/moments` (FLOAT64 [28, P], aligned with
+`partners`, local coordinates) and recomputes an entry's rows when its points or correspondences changed, a partner's points
+changed in the same commit, or the old generation had none (so the first commit of a group after the upgrade computes all;
+otherwise copied). Partner points: this commit's own data for the same group, else `points( key )`, else the N5; a filtered
+label (no points of its own) gets NaN. Stale like the correspondences when a partner's points change in a later commit of
+another group. ~30 ns per correspondence. Read: `InterestPointsZarr.getCorrespondenceMoments()` (null for unsaved changes,
+text/N5 entries, NaN rows, old generations) / `store.moments( key )`. Solve: `MomentsPointMatchCreator( List< MomentsPair >,
+labelMap )` (moments already in the solve's frame, `MatchMoments.transformed( regA, regB )`) compresses per view pair with
+one beta (the fit does not depend on beta, so pairs with different weights may share a pair of tiles, which
+`CompressedMatches.compress` refuses); weight = mean of the two label weights (as `InterestPointMatchCreator`, whose
+weights from grouping are overwritten by the label weights in `assignPointMatches`). `PointMatchCreator.assignsCompressedMatches()`:
+`GlobalOpt` then neither compresses nor restores, `GlobalOptIterative` refuses it (link removal needs single
+matches: load the correspondences). A solve with a per-point filter loads the correspondences, filters, and the in-memory
+compression applies as before. Not wired yet: BigStitcher-Spark's `Solver.setupPointMatchesFromInterestPoints` and the
+GUI. Tests `TestCorrespondenceMoments`, `CompressedMatchesTest.momentsGiveTheFitOfTheOriginalMatches`.
 
 ### Lesson: Overlap Fast Path Ignored the Registration Type (2026-11-02)
 `Interest_Point_Registration.identifySubsets` has a fast path for `SimpleBoundingBoxOverlap` (commit f95db0765, 2026-02-23)

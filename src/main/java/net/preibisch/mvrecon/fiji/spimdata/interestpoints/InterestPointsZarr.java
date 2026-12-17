@@ -281,6 +281,26 @@ public class InterestPointsZarr extends InterestPoints
 		return super.getCorrespondingViews();
 	}
 
+	/**
+	 * @return the moments of the stored correspondences per partner (view, label), in the local coordinates of both views
+	 *         (see {@link MatchMoments}), for a solve that does not load the correspondences; null if they are not stored
+	 *         or would not describe this list: unsaved changes, an entry not in the store (N5, text files), a filtered
+	 *         label, a generation committed before the moments existed
+	 */
+	public synchronized Map< Pair< ViewId, String >, MatchMoments > getCorrespondenceMoments()
+	{
+		if ( modifiedInterestPoints || modifiedCorrespondingInterestPoints || textFile != null )
+			return null;
+
+		final Map< Key, MatchMoments > stored = store().moments( key );
+		if ( stored == null )
+			return null;
+
+		final HashMap< Pair< ViewId, String >, MatchMoments > moments = new HashMap<>();
+		stored.forEach( ( partner, m ) -> moments.put( partner.toPair(), m ) );
+		return moments;
+	}
+
 	@Override
 	protected void setInterestPointsLocal( final Collection< InterestPoint > list )
 	{
