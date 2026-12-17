@@ -62,7 +62,7 @@ import java.util.stream.Collectors;
 
 import javax.swing.JLabel;
 
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 
 import bdv.export.ExportMipmapInfo;
 import bdv.export.ProgressWriter;

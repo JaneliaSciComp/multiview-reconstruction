@@ -29,7 +29,7 @@ import java.net.URI;
 import java.util.Random;
 
 import org.janelia.saalfeldlab.n5.N5Writer;
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 
 import net.imglib2.util.Intervals;
 import util.URITools;

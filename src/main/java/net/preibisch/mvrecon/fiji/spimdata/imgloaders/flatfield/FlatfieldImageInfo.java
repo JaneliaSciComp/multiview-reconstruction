@@ -25,7 +25,7 @@ package net.preibisch.mvrecon.fiji.spimdata.imgloaders.flatfield;
 import java.net.URI;
 import java.util.Objects;
 
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 
 /**
  * Data class holding flatfield image metadata: URI, format, and dataset path.

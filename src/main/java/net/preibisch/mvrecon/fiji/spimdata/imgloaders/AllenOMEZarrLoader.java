@@ -28,7 +28,7 @@ import java.util.Arrays;
 import java.util.Map;
 
 import org.janelia.saalfeldlab.n5.N5Reader;
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.janelia.saalfeldlab.n5.universe.metadata.axes.AxisUtils;
 
 import bdv.ViewerSetupImgLoader;

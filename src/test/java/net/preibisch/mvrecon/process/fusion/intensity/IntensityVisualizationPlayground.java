@@ -45,7 +45,7 @@ import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
 import net.preibisch.mvrecon.fiji.spimdata.SpimData2;
 import net.preibisch.mvrecon.fiji.spimdata.XmlIoSpimData2;
 import org.janelia.saalfeldlab.n5.N5Reader;
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.scijava.ui.behaviour.util.Actions;
 import util.URITools;
 

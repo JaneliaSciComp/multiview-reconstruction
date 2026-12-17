@@ -53,11 +53,10 @@ import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.hdf5.N5HDF5Reader;
 import org.janelia.saalfeldlab.n5.hdf5.N5HDF5Writer;
-import org.janelia.saalfeldlab.n5.universe.N5Factory;
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.N5Factory;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.janelia.saalfeldlab.n5.universe.metadata.axes.Axis;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.CoordinateTransformation;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.CoordinateTransformationAdapter;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMetadataParser;
 import org.janelia.saalfeldlab.n5.zarr.N5ZarrReader;
 import org.janelia.saalfeldlab.n5.zarr.N5ZarrWriter;
 import org.janelia.saalfeldlab.n5.zarr.v3.ZarrV3KeyValueReader;
@@ -69,7 +68,6 @@ import org.jdom2.output.Format;
 import org.jdom2.output.XMLOutputter;
 
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonSerializer;
 
 import bdv.ViewerImgLoader;
@@ -150,24 +148,22 @@ public class URITools
 	{
 		if ( URITools.isS3( uri ) || URITools.isGC( uri ) )
 		{
-			// Note: N5Factory.getKeyValueAccess() returns a (bucket-scoped) KeyValueAccess
+			// Note: N5Factory.getKeyValueRoot().getKVA() returns a (bucket-scoped) KeyValueAccess
 			// without requiring an N5/Zarr container to exist at the location - unlike
 			// openReader(), which validates container existence and would throw
 			// "No container exists" when pointed at a bucket root / bare file. We only
 			// need a handle to read the XML bytes here, not an actual container.
 			// The boolean is 'createBucket' (false: never create, read-only access).
-			final GsonBuilder builder = new GsonBuilder().registerTypeAdapter(
-					CoordinateTransformation.class,
-					new CoordinateTransformationAdapter() );
+			final GsonBuilder builder = ngffGsonBuilder();
 
 			try
 			{
 				//System.out.println( "Trying KeyValueAccess with credentials ..." );
 				final N5Factory factory = new N5Factory();
-				factory.gsonBuilder( builder );
+				factory.options( o -> o.gsonBuilder( builder ) );
 				if ( s3Region != null )
 					S3Tools.configureRegion( factory, s3Region );
-				return factory.getKeyValueAccess( uri, false );
+				return factory.getKeyValueRoot( uri, false ).getKVA();
 			}
 			catch ( Exception e )
 			{
@@ -176,9 +172,9 @@ public class URITools
 				final String region = ( s3Region != null ) ? s3Region : detectS3Region( uri );
 
 				final N5Factory factory = new N5Factory();
-				factory.gsonBuilder( builder );
+				factory.options( o -> o.gsonBuilder( builder ) );
 				S3Tools.configureAnonymous( factory, region );
-				return factory.getKeyValueAccess( uri, false );
+				return factory.getKeyValueRoot( uri, false ).getKVA();
 			}
 		}
 		else if ( URITools.isFile( uri ) )
@@ -290,12 +286,20 @@ public class URITools
 		}
 	}
 
+	/**
+	 * A GsonBuilder with the OME-NGFF adapters (CoordinateTransform, Axis, OmeNgffReference,
+	 * OmeNgffMultiScaleMetadata) registered, with parameters reversed as is the zarr convention.
+	 * Without these, reading {@code OmeNgffMultiScaleMetadata} fails because
+	 * {@code CoordinateTransform} is an interface.
+	 */
+	private static GsonBuilder ngffGsonBuilder()
+	{
+		return new OmeNgffMetadataParser().gsonBuilder();
+	}
+
 	public static N5Writer instantiateN5Writer( final StorageFormat format, final URI uri )
 	{
-		final GsonBuilder builder = new GsonBuilder()
-				.registerTypeAdapter(
-						CoordinateTransformation.class,
-						new CoordinateTransformationAdapter() )
+		final GsonBuilder builder = ngffGsonBuilder()
 				.registerTypeAdapter(
 						Axis.class,
 						(JsonSerializer<Axis>) ( src, typeOfSrc, ctx ) -> {
@@ -318,12 +322,9 @@ public class URITools
 			else if ( format.equals( StorageFormat.ZARR ))
 			{
 				// Create Zarr v3 writer
-				return new ZarrV3KeyValueWriter(
-						new FileSystemKeyValueAccess(),
-						n5Path( uri ),
-						builder,
-						true   // cacheAttributes
-				);
+				return new N5Factory()
+						.options( o -> o.gsonBuilder( builder ).cacheAttributes( true ) )
+						.openWriter( StorageFormat.ZARR3, uri );
 			}
 			else if ( format.equals( StorageFormat.ZARR2 ))
 				return new N5ZarrWriter( n5Path( uri ), builder, "/", true, true );
@@ -339,8 +340,8 @@ public class URITools
 			try
 			{
 				//System.out.println( "Trying writing with credentials ..." );
-				final N5Factory factory = new N5Factory().zarrDimensionSeparator( "/" );
-				factory.gsonBuilder( builder );
+				final N5Factory factory = new N5Factory();
+				factory.options( o -> o.gsonBuilder( builder ).zarr2( z -> z.dimensionSeparator( "/" ) ) );
 				if ( s3Region != null )
 					S3Tools.configureRegion( factory, s3Region );
 				n5w = factory.openWriter( format, uri );
@@ -352,7 +353,7 @@ public class URITools
 				final String region = ( s3Region != null ) ? s3Region : detectS3Region( uri );
 
 				final N5Factory factory = new N5Factory();
-				factory.gsonBuilder( builder );
+				factory.options( o -> o.gsonBuilder( builder ) );
 				S3Tools.configureAnonymous( factory, region );
 				n5w = factory.openWriter( format, uri );
 			}
@@ -363,9 +364,7 @@ public class URITools
 
 	public static N5Reader instantiateN5Reader( final StorageFormat format, final URI uri )
 	{
-		final GsonBuilder builder = new GsonBuilder().registerTypeAdapter(
-				CoordinateTransformation.class,
-				new CoordinateTransformationAdapter() );
+		final GsonBuilder builder = ngffGsonBuilder();
 
 		// TODO: maybe use
 		//StorageFormat.guessStorageFromKeys(uri, null);
@@ -377,12 +376,9 @@ public class URITools
 			else if ( format.equals( StorageFormat.ZARR ))
 			{
 				// Create Zarr v3 reader
-				return new ZarrV3KeyValueReader(
-						new FileSystemKeyValueAccess(),
-						n5Path( uri ),
-						builder,
-						true // cacheAttributes
-				);
+				return new N5Factory()
+						.options( o -> o.gsonBuilder( builder ).cacheAttributes( true ) )
+						.openReader( StorageFormat.ZARR, uri );
 			}
 			else if ( format.equals( StorageFormat.ZARR2 ))
 				return new N5ZarrReader( n5Path( uri ), builder );
@@ -399,7 +395,7 @@ public class URITools
 			{
 				//System.out.println( "Trying reading with credentials ..." );
 				final N5Factory factory = new N5Factory();
-				factory.gsonBuilder( builder );
+				factory.options( o -> o.gsonBuilder( builder ) );
 				if ( s3Region != null )
 					S3Tools.configureRegion( factory, s3Region );
 				n5r = factory.openReader( format, uri );
@@ -411,7 +407,7 @@ public class URITools
 				final String region = ( s3Region != null ) ? s3Region : detectS3Region( uri );
 
 				final N5Factory factory = new N5Factory();
-				factory.gsonBuilder( builder );
+				factory.options( o -> o.gsonBuilder( builder ) );
 				S3Tools.configureAnonymous( factory, region );
 				n5r = factory.openReader( format, uri );
 			}

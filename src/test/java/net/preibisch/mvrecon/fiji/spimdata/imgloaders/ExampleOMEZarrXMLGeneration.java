@@ -36,11 +36,11 @@ import org.janelia.saalfeldlab.n5.GzipCompression;
 import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMetadata;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMultiScaleMetadata;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.ScaleCoordinateTransformation;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.TranslationCoordinateTransformation;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.ScaleCoordinateTransform;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.TranslationCoordinateTransform;
 
 import mpicbg.spim.data.registration.ViewRegistration;
 import mpicbg.spim.data.registration.ViewRegistrations;
@@ -280,18 +280,18 @@ public class ExampleOMEZarrXMLGeneration
 						for ( int i = 0; i < multiscales[0].datasets[0].coordinateTransformations.length; i++ )
 						{
 							// Cast to specific transformation types to access their fields
-							if ( multiscales[0].datasets[0].coordinateTransformations[i] instanceof ScaleCoordinateTransformation )
+							if ( multiscales[0].datasets[0].coordinateTransformations[i] instanceof ScaleCoordinateTransform )
 							{
-								ScaleCoordinateTransformation scaleTransform =
-									(ScaleCoordinateTransformation) multiscales[0].datasets[0].coordinateTransformations[i];
-								double[] scale = scaleTransform.getScale();
+								ScaleCoordinateTransform scaleTransform =
+									(ScaleCoordinateTransform) multiscales[0].datasets[0].coordinateTransformations[i];
+								double[] scale = scaleTransform.scale;
 								pathToVoxelSize.put( info.path, new double[] { scale[0], scale[1], scale[2] } );
 							}
-							else if ( multiscales[0].datasets[0].coordinateTransformations[i] instanceof TranslationCoordinateTransformation )
+							else if ( multiscales[0].datasets[0].coordinateTransformations[i] instanceof TranslationCoordinateTransform )
 							{
-								TranslationCoordinateTransformation translationTransform =
-									(TranslationCoordinateTransformation) multiscales[0].datasets[0].coordinateTransformations[i];
-								double[] translation = translationTransform.getTranslation();
+								TranslationCoordinateTransform translationTransform =
+									(TranslationCoordinateTransform) multiscales[0].datasets[0].coordinateTransformations[i];
+								double[] translation = translationTransform.translation;
 								pathToTranslation.put( info.path, new double[] { translation[0], translation[1], translation[2] } );
 							}
 						}

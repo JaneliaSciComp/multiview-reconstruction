@@ -38,7 +38,7 @@ import org.janelia.saalfeldlab.n5.N5FSWriter;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
 import org.janelia.saalfeldlab.n5.shard.ShardCodecInfo;
-import org.janelia.saalfeldlab.n5.zarr.N5ZarrWriter;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.janelia.saalfeldlab.n5.zarr.v3.ZarrV3DatasetAttributes;
 import org.janelia.scicomp.n5.zstandard.ZstandardCompression;
 import org.junit.jupiter.api.AfterEach;
@@ -100,7 +100,7 @@ public class TestN5Zarr
 	public void testZarrV2NoSharding() throws Exception
 	{
 		File outputPath = tempDir.resolve( "zarr_v2.zarr" ).toFile();
-		N5Writer writer = util.URITools.instantiateN5Writer( org.janelia.saalfeldlab.n5.universe.StorageFormat.ZARR2, outputPath.toURI() );
+		N5Writer writer = util.URITools.instantiateN5Writer( StorageFormat.ZARR2, outputPath.toURI() );
 
 		try
 		{
@@ -170,7 +170,7 @@ public class TestN5Zarr
 	public void testZarrV3NoSharding() throws Exception
 	{
 		File outputPath = tempDir.resolve( "zarr_v3_no_sharding.zarr" ).toFile();
-		N5Writer writer = util.URITools.instantiateN5Writer( org.janelia.saalfeldlab.n5.universe.StorageFormat.ZARR, outputPath.toURI() );
+		N5Writer writer = util.URITools.instantiateN5Writer( StorageFormat.ZARR, outputPath.toURI() );
 
 		try
 		{
@@ -244,7 +244,7 @@ public class TestN5Zarr
 	public void testZarrV3WithSharding() throws Exception
 	{
 		File outputPath = tempDir.resolve( "zarr_v3.zarr" ).toFile();
-		N5Writer writer = util.URITools.instantiateN5Writer( org.janelia.saalfeldlab.n5.universe.StorageFormat.ZARR, outputPath.toURI() );
+		N5Writer writer = util.URITools.instantiateN5Writer( StorageFormat.ZARR, outputPath.toURI() );
 
 		try
 		{
@@ -335,7 +335,7 @@ public class TestN5Zarr
 		for ( int i = 0; i < testConfigs.length; i++ )
 		{
 			File outputPath = tempDir.resolve( "zarr_v3_config_" + i + ".zarr" ).toFile();
-			N5Writer writer = util.URITools.instantiateN5Writer( org.janelia.saalfeldlab.n5.universe.StorageFormat.ZARR, outputPath.toURI() );
+			N5Writer writer = util.URITools.instantiateN5Writer( StorageFormat.ZARR, outputPath.toURI() );
 
 			try
 			{
