@@ -22,7 +22,7 @@
  */
 package util;
 
-import org.janelia.saalfeldlab.n5.universe.N5Factory;
+import org.janelia.saalfeldlab.n5.universe.factory.N5Factory;
 
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -41,16 +41,16 @@ public class S3Tools
 	/** Configure the factory's S3 client to use the given region (credentialed path). */
 	public static void configureRegion( final N5Factory factory, final String region )
 	{
-		factory.s3Configuration( b -> b.region( Region.of( region ) ) );
+		factory.options( o -> o.s3Configuration( b -> b.region( Region.of( region ) ) ) );
 	}
 
 	/** Configure the factory's S3 client with anonymous credentials and an optional region. */
 	public static void configureAnonymous( final N5Factory factory, final String region )
 	{
-		factory.s3Configuration( b -> {
+		factory.options( o -> o.s3Configuration( b -> {
 			b.credentialsProvider( AnonymousCredentialsProvider.create() );
 			if ( region != null )
 				b.region( Region.of( region ) );
-		} );
+		} ) );
 	}
 }

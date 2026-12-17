@@ -33,9 +33,9 @@ import org.janelia.saalfeldlab.n5.universe.metadata.axes.AxisUtils;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMetadata;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMultiScaleMetadata;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMultiScaleMetadata.OmeNgffDataset;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.CoordinateTransformation;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.ScaleCoordinateTransformation;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.TranslationCoordinateTransformation;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.CoordinateTransform;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.ScaleCoordinateTransform;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.TranslationCoordinateTransform;
 
 import bdv.img.n5.N5Properties;
 import mpicbg.spim.data.generic.sequence.AbstractSequenceDescription;
@@ -62,7 +62,7 @@ public class AllenOMEZarrProperties implements N5Properties
 	// setups and all split tiles.
 	private final ConcurrentHashMap< String, OmeNgffMultiScaleMetadata > multiscaleCache = new ConcurrentHashMap<>();
 
-	// only warn once per opened XML if TranslationCoordinateTransformation is missing
+	// only warn once per opened XML if TranslationCoordinateTransform is missing
 	private boolean warnedMissingTranslation = false;
 
 	// only warn once per opened XML if a level's translation is inconsistent with the
@@ -298,18 +298,19 @@ public class AllenOMEZarrProperties implements N5Properties
 		{
 			final OmeNgffDataset ds = multiScaleMetadata.datasets[ s ];
 
-			for ( final CoordinateTransformation< ? > c : ds.coordinateTransformations )
+
+			for ( final CoordinateTransform< ? > c : ds.coordinateTransformations )
 			{
-				if ( c instanceof ScaleCoordinateTransformation )
+				if ( c instanceof ScaleCoordinateTransform )
 				{
-					final ScaleCoordinateTransformation scale = ( ScaleCoordinateTransformation ) c;
+					final ScaleCoordinateTransform scale = ( ScaleCoordinateTransform ) c;
 
 					if ( scaleS0 == null )
-						scaleS0 = scale.getScale().clone();
+						scaleS0 = scale.scale.clone();
 
 					for ( int d = 0; d < mipMapResolutions[ s ].length; ++d )
 					{
-						mipMapResolutions[ s ][ d ] = scale.getScale()[ raw[ d ] ] / scaleS0[ raw[ d ] ];
+						mipMapResolutions[ s ][ d ] = scale.scale[ raw[ d ] ] / scaleS0[ raw[ d ] ];
 						mipMapResolutions[ s ][ d ] = Math.round(mipMapResolutions[ s ][ d ]*10000)/10000d; // round to the 5th digit
 					}
 				}
@@ -325,9 +326,9 @@ public class AllenOMEZarrProperties implements N5Properties
 		// zero. We must NOT lazily grab the first translation we encounter, since
 		// that would be a downsampled level (e.g. s1) and corrupt the s0 reference.
 		double[] translationS0 = new double[ mipMapResolutions[ 0 ].length ]; // zeros
-		for ( final CoordinateTransformation< ? > c : multiScaleMetadata.datasets[ 0 ].coordinateTransformations )
-			if ( c instanceof TranslationCoordinateTransformation )
-				translationS0 = ( ( TranslationCoordinateTransformation ) c ).getTranslation().clone();
+		for ( final CoordinateTransform< ? > c : multiScaleMetadata.datasets[ 0 ].coordinateTransformations )
+			if ( c instanceof TranslationCoordinateTransform )
+				translationS0 = ( ( TranslationCoordinateTransform ) c ).translation.clone();
 
 		Boolean isAveraging = null; // determined from first downsampled level with r>1, then verified for subsequent levels
 
@@ -339,17 +340,17 @@ public class AllenOMEZarrProperties implements N5Properties
 
 			boolean foundTranslation = false;
 
-			for ( final CoordinateTransformation< ? > c : ds.coordinateTransformations )
+			for ( final CoordinateTransform< ? > c : ds.coordinateTransformations )
 			{
-				if ( c instanceof TranslationCoordinateTransformation )
+				if ( c instanceof TranslationCoordinateTransform )
 				{
-					final TranslationCoordinateTransformation t = ( TranslationCoordinateTransformation ) c;
+					final TranslationCoordinateTransform t = ( TranslationCoordinateTransform ) c;
 					foundTranslation = true;
 
 					if ( scaleS0 == null )
 						throw new IllegalStateException( "Expected first scale to be set before the translation for level " + s + " dataset is processed" );
 
-					//System.out.println( "s=" + s + ", translation: " + Arrays.toString( t.getTranslation() ));
+					//System.out.println( "s=" + s + ", translation: " + Arrays.toString( t.translation ));
 
 					for ( int d = 0; d < mipMapResolutions[ s ].length; ++d )
 					{
@@ -359,7 +360,7 @@ public class AllenOMEZarrProperties implements N5Properties
 						if ( Math.abs( r - 1.0 ) < 0.01 )
 							continue;
 
-						final double pxTranslation = (t.getTranslation()[ raw[ d ] ] - translationS0[ raw[ d ] ]) / scaleS0[ raw[ d ] ];
+						final double pxTranslation = (t.translation[ raw[ d ] ] - translationS0[ raw[ d ] ]) / scaleS0[ raw[ d ] ];
                         final double logScale = Math.log( r ) / Math.log(2);
 						final double expectedAveraging = Math.pow(2, logScale - 1) - 0.5; // 0.5, 1.5, 3.5, 7.5, ...
 						final boolean matchesAveraging = Math.abs( pxTranslation - expectedAveraging ) < 0.05;
@@ -413,7 +414,7 @@ public class AllenOMEZarrProperties implements N5Properties
 
 			if ( !foundTranslation && s > 0 && !n5properties.warnedMissingTranslation )
 			{
-				IOFunctions.println( "WARNING: No TranslationCoordinateTransformation found, assuming half-pixel shifts for averaging-based downsampling." );
+				IOFunctions.println( "WARNING: No TranslationCoordinateTransform found, assuming half-pixel shifts for averaging-based downsampling." );
 				n5properties.warnedMissingTranslation = true;
 			}
 		}

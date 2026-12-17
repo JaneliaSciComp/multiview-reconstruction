@@ -31,7 +31,7 @@ import java.util.Map;
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 
 import fiji.util.gui.GenericDialogPlus;
 import mpicbg.spim.data.sequence.ViewId;

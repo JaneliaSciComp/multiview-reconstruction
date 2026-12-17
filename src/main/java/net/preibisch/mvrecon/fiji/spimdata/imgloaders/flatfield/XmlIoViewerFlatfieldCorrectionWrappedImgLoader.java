@@ -31,7 +31,7 @@ import java.io.File;
 import java.net.URI;
 import java.util.Map;
 
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.jdom2.DataConversionException;
 import org.jdom2.Element;
 

@@ -32,7 +32,7 @@ import static net.preibisch.mvrecon.fiji.spimdata.intensityadjust.XmlKeysIntensi
 import java.net.URI;
 import java.util.Collection;
 
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.jdom2.Element;
 
 import mpicbg.spim.data.SpimDataException;

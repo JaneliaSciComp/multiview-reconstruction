@@ -56,13 +56,13 @@ import javax.swing.JLabel;
 
 import org.janelia.saalfeldlab.n5.DatasetAttributes;
 import org.janelia.saalfeldlab.n5.N5Reader;
-import org.janelia.saalfeldlab.n5.universe.StorageFormat;
+import org.janelia.saalfeldlab.n5.universe.factory.StorageFormat;
 import org.janelia.saalfeldlab.n5.universe.metadata.axes.Axis;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMultiScaleMetadata;
 import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.OmeNgffMultiScaleMetadata.OmeNgffDataset;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.CoordinateTransformation;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.ScaleCoordinateTransformation;
-import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.coordinateTransformations.TranslationCoordinateTransformation;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.CoordinateTransform;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.ScaleCoordinateTransform;
+import org.janelia.saalfeldlab.n5.universe.metadata.ome.ngff.v06.transformations.TranslationCoordinateTransform;
 
 import fiji.util.gui.GenericDialogPlus;
 import ij.ImageJ;
@@ -254,14 +254,14 @@ public class OMEZARR implements MultiViewDatasetDefinition
 			double[] scale = null;
 			double[] translation = null;
 
-			for ( final CoordinateTransformation< ? > c : ds.coordinateTransformations )
+			for ( final CoordinateTransform< ? > c : ds.coordinateTransformations )
 			{
-				if ( c instanceof ScaleCoordinateTransformation )
-					scale = ((ScaleCoordinateTransformation)c).getScale().clone();
+				if ( c instanceof ScaleCoordinateTransform )
+					scale = ((ScaleCoordinateTransform)c).scale.clone();
 
 				// TODO: do we need to scale the translations?
-				if ( c instanceof TranslationCoordinateTransformation )
-					translation = ((TranslationCoordinateTransformation)c).getTranslation().clone();
+				if ( c instanceof TranslationCoordinateTransform )
+					translation = ((TranslationCoordinateTransform)c).translation.clone();
 			}
 
 			if ( scale == null )
